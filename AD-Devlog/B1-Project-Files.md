@@ -40,3 +40,18 @@
 | 网站和界面自检 | 初版与临时重建版的 `--website-selftest` 均通过 21 项，默认暖砂棕生效 |
 | 浏览器扩展离线测试 | Node.js 测试通过 7 项 |
 | OCR 与后台捕获 | 临时重建版 `--selftest` 返回 `SelfTest.Ready`，`--capture-selftest` 通过 |
+
+## 2026-12-03 v0.5.5 发行验证
+
+使用 .NET SDK `10.0.404` 从干净的 `b9d0b91` 提交构建 Windows x64 发行包。
+
+| 验证 | 结果 |
+| --- | --- |
+| 重建与校验 | PowerShell 5.1 重建成功，教程配方生成 4 张配图，内嵌教程标记与扩展文件校验通过 |
+| 浏览器扩展 | Node.js 离线测试 7 项通过 |
+| 网站与界面 | `--website-selftest` 退出码 0，21 项通过 |
+| OCR 与后台捕获 | `--selftest` 返回 `SelfTest.Ready`，`--capture-selftest` 退出码 0 |
+| 完整发行包 | ZIP 内 8 个文件逐一比对 SHA-256，与单独打包的文件一致 |
+
+- EXE SHA-256 `7d104091df0467365e09ce0a270eb0f194c6b0b30d80948dece4589d482a4c8e`
+- ZIP SHA-256 `fb914b5ca8ce9f35bc3e406cd77d92db61ec1e46f4806f2115835e7aabb79014`
