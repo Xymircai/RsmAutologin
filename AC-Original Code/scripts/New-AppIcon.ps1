@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-param([string]$Destination = (Join-Path $PSScriptRoot '..\assets\branding'), [string]$Preview = (Join-Path $PSScriptRoot '..\artifacts\branding\app-icon-preview.png'))
+param([string]$Destination = (Join-Path $PSScriptRoot '..\..\AB-Graphic\Branding'), [string]$Preview = (Join-Path $PSScriptRoot '..\artifacts\branding\app-icon-preview.png'))
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $Destination = [System.IO.Path]::GetFullPath($Destination)

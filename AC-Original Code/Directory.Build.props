@@ -10,6 +10,9 @@
     <NuGetAudit>true</NuGetAudit>
     <NuGetAuditMode>all</NuGetAuditMode>
     <Deterministic>true</Deterministic>
+    <RsmRepositoryRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</RsmRepositoryRoot>
+    <RsmGraphicsRoot>$(RsmRepositoryRoot)/AB-Graphic</RsmGraphicsRoot>
+    <RsmOcrRoot>$(MSBuildThisFileDirectory)resources/ocr</RsmOcrRoot>
     <UseArtifactsOutput Condition="'$(RsmAutologinBuildArtifacts)' != ''">true</UseArtifactsOutput>
     <ArtifactsPath Condition="'$(RsmAutologinBuildArtifacts)' != ''">$(RsmAutologinBuildArtifacts)</ArtifactsPath>
   </PropertyGroup>

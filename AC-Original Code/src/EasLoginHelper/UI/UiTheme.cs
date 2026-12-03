@@ -6,11 +6,13 @@ namespace EasLoginHelper;
 
 public static class UiTheme
 {
-    public static readonly Color Blue = Color.FromArgb(22, 119, 255);
-    public static readonly Color Background = Color.FromArgb(244, 248, 255);
+    internal static UiPalette Palette { get; set; } = UiPalette.Default;
+    // The tutorial generator also uses Blue for its accent.
+    public static Color Blue => Palette.Accent;
+    public static Color Background => Palette.Background;
     public static readonly Color Ink = Color.FromArgb(31, 45, 61);
     public static readonly Color Muted = Color.FromArgb(102, 119, 140);
-    public static readonly Color Line = Color.FromArgb(220, 230, 244);
+    public static Color Line => Palette.Line;
     public static readonly Color SoftGreen = Color.FromArgb(224, 246, 232);
     public static readonly Color SoftGreenHover = Color.FromArgb(205, 239, 219);
     public static readonly Color SoftGreenDown = Color.FromArgb(183, 228, 201);
@@ -66,8 +68,7 @@ public static class UiTheme
     }
     public static RoundedButton Button(string text, Action click, bool primary = false)
     {
-        var button = new RoundedButton { Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(18, 10, 18, 10), Margin = new Padding(0, 0, 10, 8), Primary = primary };
+        var button = new RoundedButton { Text = text, Primary = primary };
         button.Click += (_, _) => click(); return button;
     }
     public static Label Text(string value, float size = 10, bool bold = false) => new()
@@ -116,7 +117,7 @@ public sealed class RoundedPanel : Panel
 {
     [System.ComponentModel.DefaultValue(16)] public int Radius { get; set; } = 16;
     [System.ComponentModel.DefaultValue(typeof(Color), "White")] public Color FillColor { get; set; } = Color.White;
-    public RoundedPanel() { DoubleBuffered = true; ResizeRedraw = true; Padding = new Padding(14); BackColor = UiTheme.Background; }
+    public RoundedPanel() { DoubleBuffered = true; ResizeRedraw = true; Padding = new Padding(14); }
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e); if (Width < 2 || Height < 2) return;
@@ -127,16 +128,18 @@ public sealed class RoundedPanel : Panel
     }
 }
 
-public sealed class RoundedButton : Button
+public class RoundedButton : Button
 {
     private bool _hover, _down, _primary, _softGreen;
-    [System.ComponentModel.DefaultValue(false)] public bool Primary { get => _primary; set { _primary = value; Invalidate(); } }
+    [System.ComponentModel.DefaultValue(false)] public bool Primary { get => _primary; set { if (_primary != value) { _primary = value; Invalidate(); } } }
     [System.ComponentModel.DefaultValue(false)] public bool SoftGreen { get => _softGreen; set { _softGreen = value; Invalidate(); } }
     public RoundedButton()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         FlatStyle = FlatStyle.Flat; FlatAppearance.BorderSize = 0; UseVisualStyleBackColor = false; Cursor = Cursors.Hand;
         ForeColor = UiTheme.Ink; BackColor = Color.White; AccessibleRole = AccessibleRole.PushButton;
+        AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        Padding = new Padding(18, 10, 18, 10); Margin = new Padding(0, 0, 10, 8);
     }
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
@@ -147,28 +150,26 @@ public sealed class RoundedButton : Button
         e.Graphics.Clear(Parent?.BackColor ?? UiTheme.Background); e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         if (Width < 2 || Height < 2) return;
         using var path = UiTheme.Round(new RectangleF(.5f, .5f, Width - 1, Height - 1), 10 * DeviceDpi / 96f);
-        Color fill, line, ink;
-        if (!Enabled) { fill = Color.FromArgb(235, 240, 247); line = UiTheme.Line; ink = UiTheme.Muted; }
-        else if (Primary)
-        {
-            fill = _down ? Color.FromArgb(12, 86, 195) : _hover ? Color.FromArgb(60, 143, 255) : UiTheme.Blue;
-            line = fill; ink = Color.White;
-        }
-        else if (SoftGreen)
-        {
-            fill = _down ? UiTheme.SoftGreenDown : _hover ? UiTheme.SoftGreenHover : UiTheme.SoftGreen;
-            line = UiTheme.SoftGreenLine; ink = UiTheme.SoftGreenInk;
-        }
-        else
-        {
-            fill = _down ? Color.FromArgb(216, 232, 255) : _hover ? Color.FromArgb(233, 243, 255) : Color.White;
-            line = UiTheme.Line; ink = UiTheme.Ink;
-        }
+        var (fill, line, ink) = Colors(_hover, _down);
         using var brush = new SolidBrush(fill); using var border = new Pen(line);
         e.Graphics.FillPath(brush, path); e.Graphics.DrawPath(border, path);
         TextRenderer.DrawText(e.Graphics, Text, Font, Rectangle.Inflate(ClientRectangle, -6, -3), ink,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
         if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(ClientRectangle, -5, -5),
-            Primary ? Color.White : SoftGreen ? UiTheme.SoftGreenInk : UiTheme.Blue, fill);
+            ink, fill);
+    }
+
+    protected virtual (Color Fill, Color Line, Color Ink) Colors(bool hover, bool down)
+    {
+        var palette = UiTheme.Palette;
+        if (!Enabled) return (palette.Background, palette.Line, UiTheme.Muted);
+        if (Primary)
+        {
+            var fill = down ? palette.PressedAccent : hover ? palette.HoverAccent : palette.Accent;
+            return (fill, fill, Color.White);
+        }
+        if (SoftGreen) return (down ? UiTheme.SoftGreenDown : hover ? UiTheme.SoftGreenHover : UiTheme.SoftGreen,
+            UiTheme.SoftGreenLine, UiTheme.SoftGreenInk);
+        return (down ? palette.Selection : hover ? palette.Background : Color.White, palette.Line, UiTheme.Ink);
     }
 }

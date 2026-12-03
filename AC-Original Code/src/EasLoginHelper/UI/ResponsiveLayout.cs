@@ -34,6 +34,9 @@ public sealed class WindowLayout
     public bool Maximized { get; set; }
     public double SplitRatio { get; set; } = .52;
     public int[] ColumnsDip { get; set; } = [];
+    public string? Palette { get; set; }
+    public bool AnimateTabs { get; set; } = true;
+    public ModuleId? LastDesktopModule { get; set; }
 }
 
 public sealed class UiLayoutStore

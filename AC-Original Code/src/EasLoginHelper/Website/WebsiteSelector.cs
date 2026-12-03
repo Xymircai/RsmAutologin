@@ -97,8 +97,7 @@ internal sealed class WebsiteSelector : Control
         if (Width < 2 || Height < 2) return;
         var active = Focused || _menu.Visible;
         var highContrast = SystemInformation.HighContrast;
-        var back = highContrast ? SystemColors.Window : !Enabled ? Color.FromArgb(235, 240, 247) :
-            _hovered || _menu.Visible ? Color.FromArgb(247, 251, 255) : Color.White;
+        var back = highContrast ? SystemColors.Window : !Enabled || _hovered || _menu.Visible ? UiTheme.Background : Color.White;
         var fore = highContrast ? Enabled ? SystemColors.WindowText : SystemColors.GrayText :
             !Enabled ? UiTheme.Muted : UiTheme.Ink;
         var borderColor = highContrast ? active ? SystemColors.Highlight : SystemColors.WindowText :
@@ -205,7 +204,7 @@ internal sealed class WebsiteSelector : Control
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             using var shape = UiTheme.Round(new RectangleF(0, 1, e.Item.Width, e.Item.Height - 2), owner.ScaleDip(7));
             var fill = SystemInformation.HighContrast ? SystemColors.Highlight : e.Item.Selected ?
-                Color.FromArgb(226, 239, 255) : Color.FromArgb(240, 247, 255);
+                UiTheme.Palette.Selection : UiTheme.Background;
             using var brush = new SolidBrush(fill);
             e.Graphics.FillPath(brush, shape);
         }

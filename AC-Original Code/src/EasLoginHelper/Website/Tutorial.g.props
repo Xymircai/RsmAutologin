@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project>
+  <!-- 由 自定义内容.py 生成；图片路径来自 AB-Graphic/Tutorial。 -->
+  <ItemGroup>
+    <EmbeddedResource Include="$(RsmGraphicsRoot)/Tutorial/step1.jpg" LogicalName="EasLoginHelper.Tutorial.Step1" />
+    <EmbeddedResource Include="$(RsmGraphicsRoot)/Tutorial/step2.png" LogicalName="EasLoginHelper.Tutorial.Step2" />
+    <EmbeddedResource Include="$(RsmGraphicsRoot)/Tutorial/step3.png" LogicalName="EasLoginHelper.Tutorial.Step3" />
+    <EmbeddedResource Include="$(RsmGraphicsRoot)/Tutorial/step4.png" LogicalName="EasLoginHelper.Tutorial.Step4" />
+  </ItemGroup>
+</Project>

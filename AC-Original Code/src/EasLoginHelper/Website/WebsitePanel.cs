@@ -9,12 +9,12 @@ internal sealed class WebsitePanel : Panel
     private WebsiteAccountSettings _settings = new();
     private readonly Dictionary<string, WebsiteNotice> _notices = new();
     private readonly WebsiteSelector _sites = new() { Anchor = AnchorStyles.Left | AnchorStyles.Right };
-    private readonly DataGridView _accounts = new()
+    private readonly BufferedAccountGrid _accounts = new()
     {
         Dock = DockStyle.Fill, ReadOnly = true, AutoGenerateColumns = false, AllowUserToAddRows = false,
         AllowUserToDeleteRows = false, RowHeadersVisible = false, MultiSelect = false,
         SelectionMode = DataGridViewSelectionMode.FullRowSelect, BackgroundColor = Color.White,
-        AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells
+        AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
     };
     private readonly CheckBox _autoLogin = new() { Text = "填写完成后自动登录", AutoSize = true };
     private readonly WrappingLabel _help = UiTheme.WrapText("");
@@ -50,7 +50,10 @@ internal sealed class WebsitePanel : Panel
         _accounts.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "默认", FillWeight = 15, MinimumWidth = 54 });
         _accounts.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "账号名称", FillWeight = 35, MinimumWidth = 80 });
         _accounts.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "用户名", FillWeight = 50, MinimumWidth = 100 });
-        page.Controls.Add(_accounts, 0, 1);
+        _accounts.ColumnHeadersDefaultCellStyle.Padding = _accounts.DefaultCellStyle.Padding = new Padding(8, 4, 8, 4);
+        var card = new RoundedPanel { Dock = DockStyle.Fill, Padding = new Padding(8), Margin = Padding.Empty };
+        card.Controls.Add(_accounts);
+        page.Controls.Add(card, 0, 1);
 
         _edit = UiTheme.Button("修改", () => Edit(Selection));
         _delete = UiTheme.Button("删除", async () => await DeleteAsync());
@@ -79,7 +82,7 @@ internal sealed class WebsitePanel : Panel
             RefreshAccounts();
             await RequestAsync("get");
         };
-        _accounts.SelectionChanged += (_, _) => RefreshActions();
+        _accounts.SelectionChanged += (_, _) => { if (!_refreshing) RefreshActions(); };
         _accounts.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0 && Selection is { } account) Edit(account); };
         _autoLogin.CheckedChanged += async (_, _) =>
         {
@@ -91,6 +94,12 @@ internal sealed class WebsitePanel : Panel
     internal async Task EnsureLoadedAsync()
     {
         if (!_loaded && !_busy) await RequestAsync("get");
+    }
+
+    internal void ApplyAppearance()
+    {
+        UiTheme.Palette.ApplyGrid(_accounts);
+        _status.ForeColor = UiTheme.Palette.Accent;
     }
 
     internal void SetNotice(WebsiteNotice notice)
@@ -122,13 +131,7 @@ internal sealed class WebsitePanel : Panel
         try
         {
             var settings = _settings;
-            _accounts.Rows.Clear();
-            foreach (var profile in settings.Accounts.OrderByDescending(a => a.Id == settings.DefaultAccountId).ThenBy(a => a.Label))
-            {
-                var index = _accounts.Rows.Add(profile.Id == settings.DefaultAccountId ? "●" : "", profile.Label, profile.UserName);
-                _accounts.Rows[index].Tag = profile;
-                if (profile.Id == selected) _accounts.CurrentCell = _accounts.Rows[index].Cells[0];
-            }
+            _accounts.DisplayAccounts(settings, selected);
             _autoLogin.Text = SelectedWebsite.RequiresManualCaptcha ? "手输验证码后自动提交" : "填写完成后自动登录";
             _autoLogin.Checked = SelectedWebsite.RequiresManualCaptcha ? settings.SubmitAfterManualCaptcha : settings.AutoLoginEnabled;
             _help.Text = SelectedWebsite.RequiresManualCaptcha

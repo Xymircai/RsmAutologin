@@ -2,6 +2,10 @@
 **/bin/
 **/obj/
 artifacts/
+/AA-Program/EasLoginHelper.exe
+/AA-Program/BrowserExtension/
+/AA-Program/*.zip
+/AD-Devlog/.local/
 .ai-memory/
 .workbuddy/
 _plan.md

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-param([string]$Destination = (Join-Path $PSScriptRoot '..\assets\models'))
+param([string]$Destination = (Join-Path $PSScriptRoot '..\resources\ocr'))
 $ErrorActionPreference = 'Stop'
 $modelRef = 'c40f56f95412e10bcb9bd0bd24411e92f896d238'
 $origin = "https://raw.githubusercontent.com/sml2h3/ddddocr/$modelRef"

@@ -2,13 +2,16 @@
 param([string]$OutputRoot = '', [string]$DotnetPath = '')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $projectRoot 'artifacts'))
-$projectFile = Join-Path $projectRoot 'src\EasLoginHelper\EasLoginHelper.csproj'
+# Load the host's utility module even when a parent PowerShell passes its own module paths.
+Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')
+$sourceRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $sourceRoot '..'))
+$artifactsRoot = Join-Path $sourceRoot 'artifacts'
+$projectFile = Join-Path $sourceRoot 'src\EasLoginHelper\EasLoginHelper.csproj'
 $project = [xml](Get-Content -LiteralPath $projectFile -Raw -Encoding UTF8)
 $version = [string]$project.Project.PropertyGroup.Version
-if (-not $OutputRoot) { $OutputRoot = 'artifacts\EasLoginHelper-v' + $version + '-win-x64' }
-$outputDirectory = [System.IO.Path]::GetFullPath((Join-Path $projectRoot $OutputRoot))
+if (-not $OutputRoot) { $OutputRoot = 'artifacts\builds\EasLoginHelper-v' + $version + '-win-x64' }
+$outputDirectory = [System.IO.Path]::GetFullPath((Join-Path $sourceRoot $OutputRoot))
 if (-not $outputDirectory.StartsWith($artifactsRoot + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw '-OutputRoot must be below the project artifacts directory' }
 $tempParent = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd([System.IO.Path]::DirectorySeparatorChar)
 $scratchRoot = [System.IO.Path]::GetFullPath((Join-Path $tempParent ('RsmAutologin-build-' + [Guid]::NewGuid().ToString('N'))))
@@ -16,7 +19,7 @@ $scratchRoot = [System.IO.Path]::GetFullPath((Join-Path $tempParent ('RsmAutolog
 $names = @('DOTNET_ROOT','DOTNET_CLI_TELEMETRY_OPTOUT','DOTNET_NOLOGO','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_CLI_USE_MSBUILD_SERVER','MSBUILDDISABLENODEREUSE','RsmAutologinBuildArtifacts')
 $savedEnvironment = @{}
 foreach ($name in $names) { $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name,'Process') }
-Push-Location $projectRoot
+Push-Location $sourceRoot
 try {
     $dotnet = $DotnetPath
     if (-not $dotnet) {
@@ -47,7 +50,7 @@ try {
     $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'; $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
     $env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'; $env:MSBUILDDISABLENODEREUSE = '1'
     $env:RsmAutologinBuildArtifacts = Join-Path $scratchRoot 'build'
-    $models = Join-Path $projectRoot 'assets\models'
+    $models = Join-Path $sourceRoot 'resources\ocr'
     if (-not (Test-Path -LiteralPath (Join-Path $models 'manifest.json'))) { & (Join-Path $PSScriptRoot 'Get-OcrAssets.ps1') }
     $manifest = Get-Content -LiteralPath (Join-Path $models 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if ((Get-FileHash -LiteralPath (Join-Path $models 'common_old.onnx') -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.modelSha256 -or
@@ -65,7 +68,7 @@ try {
     [System.IO.Directory]::CreateDirectory($outputDirectory) | Out-Null
     $executable = Join-Path $outputDirectory 'EasLoginHelper.exe'
     Copy-Item -LiteralPath (Join-Path $publish 'EasLoginHelper.exe') -Destination $executable -Force
-    $extensionSource = Join-Path $projectRoot 'src\BrowserExtension'
+    $extensionSource = Join-Path $sourceRoot 'src\BrowserExtension'
     $extensionDestination = Join-Path $outputDirectory 'BrowserExtension'
     [System.IO.Directory]::CreateDirectory($extensionDestination) | Out-Null
     foreach ($file in @('manifest.json','sites.js','login-form.js','background.js','content.js')) {
@@ -76,10 +79,10 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $outputDirectory 'SHA256SUMS.txt'), ($checksum + '  EasLoginHelper.exe' + "`n"), $encoding)
     $sourceCommit = 'uncommitted'; $clean = $false
     $git = Get-Command git -ErrorAction SilentlyContinue
-    if ($git -and (Test-Path -LiteralPath (Join-Path $projectRoot '.git'))) {
-        $sourceCommit = (& $git.Source rev-parse HEAD).Trim()
+    if ($git -and (Test-Path -LiteralPath (Join-Path $repositoryRoot '.git'))) {
+        $sourceCommit = (& $git.Source -C $repositoryRoot rev-parse HEAD).Trim()
         if ($LASTEXITCODE -ne 0) { throw 'Cannot read source commit' }
-        $clean = @(& $git.Source status --porcelain).Count -eq 0
+        $clean = @(& $git.Source -C $repositoryRoot status --porcelain).Count -eq 0
     }
     $info = [ordered]@{Version=$version;SourceCommit=$sourceCommit;SourceWorkingTreeClean=$clean;RuntimeIdentifier='win-x64';SdkVersion=(& $dotnet --version).Trim();ExeSHA256=$checksum}
     [System.IO.File]::WriteAllText((Join-Path $outputDirectory 'BUILD-INFO.json'), ($info | ConvertTo-Json), $encoding)

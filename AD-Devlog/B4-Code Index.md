@@ -1,0 +1,16 @@
+# 代码索引
+
+WinForms 源码位于 [EasLoginHelper](<../AC-Original Code/src/EasLoginHelper/>)。下表中的 WinForms 路径相对于该目录。进程入口为 `Program.cs`，交互界面从 `Infrastructure/TrayContext.cs` 打开。
+
+| 功能或入口 | 实现 | 相关资源与自检 |
+| --- | --- | --- |
+| 主窗口切换、布局记忆、外观 | `UI/AccountForms.cs`、`UI/AccountsForm.Layout.cs`、`UI/UiAppearance.cs`、`UI/ResponsiveLayout.cs`、`UI/UiTheme.cs` | `SelfTests/WebsiteSelfTest.cs` 覆盖页签、默认暖砂棕和偏好恢复 |
+| 桌面账号编辑、默认账号、复制账号 | `UI/AccountForms.cs`、`Accounts/SettingsStore.cs`、`Accounts/CredentialVault.cs`、`Accounts/Models.cs` | 账号元数据和 Windows 凭据分别存储 |
+| EAS 与审计工具箱自动登录 | `DesktopLogin/LoginMonitor.cs`、`DesktopLogin/LoginLocator.cs`、`DesktopLogin/EasLoginTransaction.cs`、`DesktopLogin/BoundLoginWriter.cs` | `Program.cs` 的桌面一次性命令与 `SelfTests/EnvironmentSelfTest.cs` |
+| 新纪元自动登录 | `DesktopLogin/NewEraMonitor.cs`、`DesktopLogin/NewEraAutomation.cs`、`DesktopLogin/NewEraOneShot.cs` | 托盘的新纪元菜单及对应 `--module new-era` 命令 |
+| EAS 验证码、窗口捕获、校准 | `DesktopLogin/CaptchaRecognizer.cs`、`DesktopLogin/WindowCaptureSource.cs`、`UI/CalibrationForm.cs` | [OCR 资源](<../AC-Original Code/resources/ocr/>)、`SelfTests/CaptureSelfTest.cs`、`SelfTests/EnvironmentSelfTest.cs` |
+| 网站页签、站点切换、保存账号、打开网站 | `Website/WebsitePanel.cs`、`Website/WebsiteSelector.cs`、`Website/WebsiteSettingsStore.cs`、`Website/WebsiteWorkerClient.cs`、`Website/WebsiteWorker.cs` | `SelfTests/WebsiteSelfTest.cs` 的后台连接和站点账号检查 |
+| 扩展填写、提交和状态反馈 | `Website/WebsiteBrowserBridge.cs`、`Website/WebsiteLaunchTickets.cs` 与 [扩展源码](<../AC-Original Code/src/BrowserExtension/>) | [扩展离线测试](<../AC-Original Code/scripts/Test-WebsiteExtension.cjs>) |
+| 网站登录教程 | `Website/WebsiteTutorialForm.cs`、`Website/WebsiteTutorialContent.g.cs`、`Website/Tutorial.g.props` | [配方](../AA-Program/自定义内容.py)、[教程图片](../AB-Graphic/Tutorial/) |
+| 托盘、任务计划自启、诊断和内嵌说明 | `Infrastructure/TrayContext.cs`、`Infrastructure/StartupTask.cs`、`Infrastructure/Diagnostics.cs`、`Infrastructure/RuntimeStatus.cs`、`Infrastructure/EmbeddedAssets.cs`、`UI/InformationForm.cs` | [用户指南](A-UserGuide.md)、[应用图标](../AB-Graphic/Branding/) |
+| 构建与资源生成 | [Build.ps1](<../AC-Original Code/scripts/Build.ps1>)、[Rebuild.ps1](<../AC-Original Code/scripts/Rebuild.ps1>)、`EasLoginHelper.csproj` | [维护规范](<B3-Spec Coding.md>) |

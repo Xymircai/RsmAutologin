@@ -5,7 +5,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <UseWPF>true</UseWPF>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>../../assets/branding/app-icon.ico</ApplicationIcon>
+    <ApplicationIcon>$(RsmGraphicsRoot)/Branding/app-icon.ico</ApplicationIcon>
     <AssemblyName>EasLoginHelper</AssemblyName>
     <RootNamespace>EasLoginHelper</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
@@ -21,21 +21,18 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="[1.32.0]" />
-    <EmbeddedResource Include="../../assets/branding/app-icon.ico" LogicalName="EasLoginHelper.Branding.Icon" />
-    <EmbeddedResource Include="../../assets/help/step1.jpg" LogicalName="EasLoginHelper.Tutorial.Step1" />
-    <EmbeddedResource Include="../../assets/help/step2.png" LogicalName="EasLoginHelper.Tutorial.Step2" />
-    <EmbeddedResource Include="../../assets/help/step3.png" LogicalName="EasLoginHelper.Tutorial.Step3" />
-    <EmbeddedResource Include="../../assets/help/step4.png" LogicalName="EasLoginHelper.Tutorial.Step4" />
-    <EmbeddedResource Include="../../assets/models/common_old.onnx" LogicalName="EasLoginHelper.Ocr.Model" />
-    <EmbeddedResource Include="../../assets/models/charset.json" LogicalName="EasLoginHelper.Ocr.Charset" />
-    <EmbeddedResource Include="../../assets/models/manifest.json" LogicalName="EasLoginHelper.Ocr.Manifest" />
-    <EmbeddedResource Include="../../LICENSE" LogicalName="EasLoginHelper.Licenses.MPL-2.0.txt" />
+    <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="EasLoginHelper.Branding.Icon" />
+    <EmbeddedResource Include="$(RsmOcrRoot)/common_old.onnx" LogicalName="EasLoginHelper.Ocr.Model" />
+    <EmbeddedResource Include="$(RsmOcrRoot)/charset.json" LogicalName="EasLoginHelper.Ocr.Charset" />
+    <EmbeddedResource Include="$(RsmOcrRoot)/manifest.json" LogicalName="EasLoginHelper.Ocr.Manifest" />
+    <EmbeddedResource Include="$(RsmRepositoryRoot)/LICENSE" LogicalName="EasLoginHelper.Licenses.MPL-2.0.txt" />
     <EmbeddedResource Include="../../THIRD-PARTY-NOTICES.md" LogicalName="EasLoginHelper.Licenses.ThirdPartyNotices.txt" />
-    <EmbeddedResource Include="../../assets/models/LICENSE-ddddocr.txt" LogicalName="EasLoginHelper.Licenses.ddddocr-MIT.txt" />
-    <EmbeddedResource Include="../../README.md" LogicalName="EasLoginHelper.Help.txt" />
+    <EmbeddedResource Include="$(RsmOcrRoot)/LICENSE-ddddocr.txt" LogicalName="EasLoginHelper.Licenses.ddddocr-MIT.txt" />
+    <EmbeddedResource Include="$(RsmRepositoryRoot)/AD-Devlog/A-UserGuide.md" LogicalName="EasLoginHelper.Help.txt" />
     <EmbeddedResource Include="$(NuGetPackageRoot)microsoft.ml.onnxruntime/1.32.0/LICENSE" LogicalName="EasLoginHelper.Licenses.ONNX-Runtime.txt" />
     <EmbeddedResource Include="$(NuGetPackageRoot)microsoft.ml.onnxruntime/1.32.0/ThirdPartyNotices.txt" LogicalName="EasLoginHelper.Licenses.ONNX-ThirdPartyNotices.txt" />
     <EmbeddedResource Include="$([System.IO.Path]::GetFullPath('$(MSBuildSDKsPath)/../../../LICENSE.txt'))" LogicalName="EasLoginHelper.Licenses.DotNet.txt" />
     <EmbeddedResource Include="$([System.IO.Path]::GetFullPath('$(MSBuildSDKsPath)/../../../ThirdPartyNotices.txt'))" LogicalName="EasLoginHelper.Licenses.DotNet-ThirdPartyNotices.txt" />
   </ItemGroup>
+  <Import Project="$(MSBuildThisFileDirectory)Website/Tutorial.g.props" />
 </Project>

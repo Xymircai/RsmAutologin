@@ -83,6 +83,8 @@ internal static class WebsiteSelfTest
             using var worker = new WebsiteWorkerClient();
             worker.SendAsync(new WebsiteRequest("ping")).GetAwaiter().GetResult();
             results["WorkerHandshake"] = true;
+            // Navigate with an offline worker so the UI checks never load personal website accounts.
+            worker.Dispose();
             using var form = new AccountsForm(desktop, new AccountService(desktop, new CredentialVault()), worker);
             var controls = Descendants(form).ToArray();
             var siteSelector = controls.OfType<WebsiteSelector>().Single();
@@ -91,6 +93,35 @@ internal static class WebsiteSelfTest
                 controls.OfType<RoundedButton>().Count(button => button.Text == "Rsm网站登录") == 1;
             results["WebsiteSelectorLabels"] = siteSelector.AccessibilityObject.Value == "容诚邮箱系统" &&
                 Website.All.Select(site => site.Name).SequenceEqual(["容诚邮箱系统", "EasyGo", "资源下载平台"]);
+            var accountFile = File.ReadAllText(path);
+            form.Opacity = 0;
+            form.ShowInTaskbar = false;
+            form.Show();
+            var tabs = controls.OfType<ModuleTabButton>().ToArray();
+            var split = controls.OfType<SplitContainer>().Single();
+            var sitePanel = controls.OfType<WebsitePanel>().Single();
+            var switched = true;
+            foreach (var tab in tabs.Reverse().Concat(tabs).Concat(tabs.Reverse()))
+            {
+                tab.PerformClick();
+                System.Windows.Forms.Application.DoEvents();
+                var website = tab.Text == Website.ModuleTitle;
+                switched &= tab.Primary && tabs.Count(t => t.Primary) == 1 && sitePanel.Visible == website && split.Visible != website;
+            }
+            results["ModuleSwitching"] = switched && File.ReadAllText(path) == accountFile;
+            var menu = controls.OfType<RoundedButton>().Single(b => b.AccessibleName == "外观").ContextMenuStrip!;
+            var choices = menu.Items.OfType<ToolStripMenuItem>().ToArray();
+            results["DefaultSandPalette"] = choices.Single(c => c.Tag is UiPalette && c.Checked).Tag is UiPalette { Key: "sand" } &&
+                form.BackColor == UiPalette.Default.Background && UiPalette.FromKey("unknown") == UiPalette.Default;
+            foreach (var choice in choices.Where(c => c.Tag is UiPalette).Reverse()) choice.PerformClick();
+            choices.Single(c => c.CheckOnClick).PerformClick();
+            form.SelectModule(ModuleId.NewEra);
+            form.Dispose();
+            using var reopened = new AccountsForm(desktop, new AccountService(desktop, new CredentialVault()), worker);
+            var restoredMenu = Descendants(reopened).OfType<RoundedButton>().Single(b => b.AccessibleName == "外观").ContextMenuStrip!;
+            results["AppearanceRestored"] = reopened.SelectedModule == ModuleId.NewEra &&
+                restoredMenu.Items.OfType<ToolStripMenuItem>().Single(c => c.Checked).Tag is UiPalette { Key: "blue" } &&
+                reopened.BackColor == UiPalette.FromKey("blue").Background;
         }
         catch (Exception failure) { error = failure.GetType().Name; }
         finally
@@ -106,7 +137,7 @@ internal static class WebsiteSelfTest
             }
         }
 
-        var success = error.Length == 0 && results.Count == 18 && results.Values.All(value => value);
+        var success = error.Length == 0 && results.Count == 21 && results.Values.All(value => value);
         SettingsStore.WriteAtomically(Path.Combine(SettingsStore.DataDirectory, "website-selftest.json"),
             new { Success = success, Checks = results, ErrorCode = error, CreatedUtc = DateTime.UtcNow });
         return success ? 0 : 1;

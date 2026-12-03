@@ -2,4 +2,6 @@
 *.onnx -text
 *.ico -text
 *.png -text
-assets/models/charset.json -text
+*.jpg -text
+"AC-Original Code/resources/ocr/charset.json" -text
+/AA-Program/*.bat text eol=crlf

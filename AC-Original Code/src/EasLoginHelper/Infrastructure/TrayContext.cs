@@ -164,8 +164,8 @@ public sealed class TrayContext : ApplicationContext
     }
     private void ShowWebsites()
     {
-        ShowAccounts();
         _accounts.SelectWebsites();
+        ShowAccounts();
     }
     private void BeginCalibration()
     {
@@ -196,7 +196,7 @@ public sealed class TrayContext : ApplicationContext
     private static void ShowWarning(string text) => MessageBox.Show(text, "审计软件自动登录助手", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     private void Balloon(string text) { _tray.BalloonTipTitle = "审计软件自动登录助手"; _tray.BalloonTipText = text; _tray.ShowBalloonTip(4000); }
     private void OpenInstructions()
-    { using var info = new InformationForm(UiLayoutStore.ForSettings(_settings)); info.ShowDialog(_accounts); }
+    { using var info = new InformationForm(_accounts.Layouts); info.ShowDialog(_accounts); }
     protected override void ExitThreadCore()
     {
         _quitting = true; _calibrationTimer.Stop(); _requests.Stop(); _websitePoll.Stop(); _website.Dispose(); _monitor?.Dispose(); _newEraMonitor?.Dispose(); _tray.Visible = false;

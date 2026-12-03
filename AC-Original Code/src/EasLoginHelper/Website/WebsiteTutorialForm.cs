@@ -1,24 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
+// EASLOGIN-TUTORIAL-GENERATED v1
 namespace EasLoginHelper;
 
-/// <summary>「网站登录教程」四步图文说明，图片全部内置在单 EXE 中。</summary>
+/// <summary>「网站登录教程」可配置步骤的图文说明，图片全部内置在单 EXE 中。</summary>
 internal sealed class WebsiteTutorialForm : Form
 {
-    private static readonly (string Title, string Text, string Resource)[] Steps =
-    [
-        ("① 准备扩展文件夹",
-         "将发行包里的 BrowserExtension 文件夹放在可以找得到的位置，例如桌面。文件夹里应直接包含 manifest.json，不要只复制里面的文件。",
-         "EasLoginHelper.Tutorial.Step1"),
-        ("② 加载解压缩的扩展",
-         "在自己的浏览器中打开扩展页面：Edge 地址栏输入 edge://extensions/，Chrome 输入 chrome://extensions/。开启「开发人员模式」，点击「加载解压缩的扩展」。",
-         "EasLoginHelper.Tutorial.Step2"),
-        ("③ 选择扩展文件夹",
-         "在弹出的选择文件夹窗口中，直接选中第 ① 步准备好的 BrowserExtension 文件夹，然后点击「选择文件夹」。",
-         "EasLoginHelper.Tutorial.Step3"),
-        ("④ 确认扩展已添加",
-         "随后就可以在浏览器的扩展列表中看到「容诚网站登录助手」，且开关处于开启状态，表示扩展已正常添加。回到助手点击「打开网站」即可自动填写；与浏览器的连接登记由助手自动完成，无需其他设置。",
-         "EasLoginHelper.Tutorial.Step4")
-    ];
+    private static readonly TutorialStep[] Steps = TutorialContent.Steps;
 
     private readonly RoundedButton[] _tabs = new RoundedButton[Steps.Length];
     private readonly WrappingLabel _description = UiTheme.WrapText("", 10.5f);
@@ -29,7 +16,7 @@ internal sealed class WebsiteTutorialForm : Form
 
     internal WebsiteTutorialForm()
     {
-        Text = "网站登录教程";
+        Text = TutorialContent.WindowTitle;
         UiTheme.ConfigureWindow(this, new Size(1000, 720), new Size(720, 540), dialog: true);
 
         var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(20, 16, 20, 16) };
@@ -40,7 +27,7 @@ internal sealed class WebsiteTutorialForm : Form
         page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var title = UiTheme.WrapText("网站登录教程", 16, true);
+        var title = UiTheme.WrapText(TutorialContent.MainTitle, 16, true);
         title.ForeColor = UiTheme.Blue;
         page.Controls.Add(title, 0, 0);
 
@@ -60,9 +47,9 @@ internal sealed class WebsiteTutorialForm : Form
         card.Controls.Add(_picture);
         page.Controls.Add(card, 0, 3);
 
-        _previous = UiTheme.Button("上一步", () => ShowStep(_index - 1));
-        _next = UiTheme.Button("下一步", () => ShowStep(_index + 1), true);
-        var close = UiTheme.Button("关闭", Close);
+        _previous = UiTheme.Button(TutorialContent.PreviousText, () => ShowStep(_index - 1));
+        _next = UiTheme.Button(TutorialContent.NextText, () => ShowStep(_index + 1), true);
+        var close = UiTheme.Button(TutorialContent.CloseText, Close);
         _counter.ForeColor = UiTheme.Muted;
         _counter.Margin = new Padding(8, 14, 16, 0);
         var footer = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, Margin = Padding.Empty };
@@ -86,17 +73,28 @@ internal sealed class WebsiteTutorialForm : Form
         _index = index;
         var step = Steps[index];
         _description.Text = step.Text;
-        _counter.Text = $"第 {index + 1} / {Steps.Length} 步";
+        _counter.Text = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                                      TutorialContent.CounterFormat, index + 1, Steps.Length);
         for (var i = 0; i < _tabs.Length; i++) _tabs[i].Primary = i == index;
         _previous.Enabled = index > 0;
         _next.Enabled = index < Steps.Length - 1;
 
         var previous = _picture.Image;
-        try { _picture.Image = EmbeddedAssets.LoadImage(step.Resource); }
-        catch (Exception e) when (e is FileNotFoundException or IOException or ArgumentException or OutOfMemoryException)
+        _picture.Image = null;
+        if (_picture.SizeMode != step.SizeMode) _picture.SizeMode = step.SizeMode;
+
+        if (step.Resource is null)
         {
-            _picture.Image = null;
-            _description.Text = step.Text + "\n内置教程图片缺失，请重新下载完整 EXE。（" + e.Message + "）";
+            // 无图步骤：保留空白卡片，不追加提示，布局不变
+        }
+        else
+        {
+            try { _picture.Image = EmbeddedAssets.LoadImage(step.Resource); }
+            catch (Exception e) when (e is FileNotFoundException or IOException or ArgumentException or OutOfMemoryException)
+            {
+                _picture.Image = null;
+                _description.Text = step.Text + "\n" + TutorialContent.ImageMissingText + "（" + e.Message + "）";
+            }
         }
         previous?.Dispose();
     }

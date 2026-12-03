@@ -63,12 +63,8 @@ internal sealed class WebsiteWorkerClient : IDisposable
 
     private static async Task<NamedPipeClientStream> ConnectAsync(CancellationToken token)
     {
-        var executable = Environment.ProcessPath ?? throw new IOException("无法确定助手的 EXE 路径。");
-        var user = WebsiteProcessIdentity.DesktopUser();
-        using var caller = WindowsIdentity.GetCurrent();
-        var owner = caller.User ?? throw new IOException("无法确定助手的 Windows 用户。");
         var key = Guid.NewGuid().ToString("N");
-        ExplorerDesktopLaunch.Open(executable, $"{WebsiteWorker.Argument} {key} {Environment.ProcessId} {owner.Value}");
+        var user = await LaunchWorkerAsync(key, token);
         var pipe = new NamedPipeClientStream(".", WebsiteWorker.PipePrefix + key,
             PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, PipeOptions.Asynchronous,
             TokenImpersonationLevel.Identification, HandleInheritability.None);
@@ -81,6 +77,29 @@ internal sealed class WebsiteWorkerClient : IDisposable
             return pipe;
         }
         catch { pipe.Dispose(); throw; }
+    }
+
+    private static Task<SecurityIdentifier> LaunchWorkerAsync(string key, CancellationToken token)
+    {
+        // Explorer's shell dispatch needs an STA and can take time on first use.
+        var launched = new TaskCompletionSource<SecurityIdentifier>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var executable = Environment.ProcessPath ?? throw new IOException("无法确定助手的 EXE 路径。");
+                var user = WebsiteProcessIdentity.DesktopUser();
+                using var caller = WindowsIdentity.GetCurrent();
+                var owner = caller.User ?? throw new IOException("无法确定助手的 Windows 用户。");
+                token.ThrowIfCancellationRequested();
+                ExplorerDesktopLaunch.Open(executable, $"{WebsiteWorker.Argument} {key} {Environment.ProcessId} {owner.Value}");
+                launched.SetResult(user);
+            }
+            catch (Exception e) { launched.SetException(e); }
+        }) { IsBackground = true, Name = "Website worker launch" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return launched.Task.WaitAsync(token);
     }
 
     public void Dispose()

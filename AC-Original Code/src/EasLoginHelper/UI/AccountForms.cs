@@ -5,25 +5,30 @@ namespace EasLoginHelper;
 
 public sealed partial class AccountsForm : Form
 {
+    private const string EasDescription = "EasyAudit 与审计工具箱共用本模块的默认账号和设置，后台填写并识别验证码。\n无需停止鼠标键盘操作；页面被遮挡也可处理，最小化时等待恢复。";
+    private const string NewEraDescription = "在后台直接填写默认账号并登录，无需停止鼠标键盘操作。\n无需验证码；遇到异地登录提示时，最多再补填重试一次。";
+    private const string WebsiteDescription = "管理网站的默认账号，登录页会在 Windows 默认浏览器打开。";
     private readonly SettingsStore _store;
     private readonly AccountService _easAccounts, _newEraAccounts;
     private readonly WebsitePanel _websitePanel;
-    private readonly DataGridView _grid = new()
+    private readonly BufferedAccountGrid _grid = new()
     {
         Dock = DockStyle.Fill, ReadOnly = true, AutoGenerateColumns = false, AllowUserToAddRows = false,
         AllowUserToDeleteRows = false, RowHeadersVisible = false, MultiSelect = false,
         SelectionMode = DataGridViewSelectionMode.FullRowSelect, BackgroundColor = Color.White,
-        BorderStyle = BorderStyle.None, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-        CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal, GridColor = UiTheme.Line, EnableHeadersVisualStyles = false,
-        ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None, ColumnHeadersHeight = 42, ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing
+        AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
     };
     private readonly Label _status = UiTheme.WrapText("正在等待登录页。", 9.5f);
     private readonly Label _description = UiTheme.WrapText("");
     private readonly CheckBox _autoLogin = new() { Text = "填写完成后自动登录", AutoSize = true, ForeColor = UiTheme.Ink };
     private readonly CheckBox _ocr = new() { Text = "本地识别验证码", AutoSize = true, ForeColor = UiTheme.Ink };
-    private RoundedButton _easTab = null!, _newEraTab = null!, _websiteTab = null!, _startup = null!, _copy = null!;
+    private ModuleTabButton _easTab = null!, _newEraTab = null!, _websiteTab = null!;
+    private RoundedButton _startup = null!;
+    private readonly LinkLabel _copy = new() { Text = "从 EAS 复制账号", AutoSize = true, TabStop = true };
     private readonly Dictionary<ModuleId, string> _statuses = new();
-    private bool _refreshing, _showingWebsites;
+    private bool _refreshing, _showingWebsites, _switching;
+    private int _startupQuery;
+    internal UiLayoutStore Layouts => _layouts;
     public ModuleId SelectedModule { get; private set; }
     public event Action<ModuleId, Guid?, bool>? ModuleFillRequested;
     public event Action<ModuleId>? PreferencesChanged, ModuleAccountsChanged;
@@ -33,41 +38,73 @@ public sealed partial class AccountsForm : Form
     internal AccountsForm(SettingsStore store, AccountService accounts, WebsiteWorkerClient worker, CredentialVault? vault = null)
     {
         _store = store; _easAccounts = accounts; _newEraAccounts = new(store, vault ?? new CredentialVault(), ModuleId.NewEra);
+        _layouts = UiLayoutStore.ForSettings(store);
+        SelectedModule = LayoutState.LastDesktopModule is { } last && Enum.IsDefined(last) ? last : store.Current.SelectedModule;
+        UiTheme.Palette = UiPalette.FromKey(LayoutState.Palette);
         _websitePanel = new WebsitePanel(worker) { Visible = false };
-        _layouts = UiLayoutStore.ForSettings(store); SelectedModule = store.Current.SelectedModule;
         InitializeLayout();
-        Activated += (_, _) => RefreshStartupButton();
+        ApplyAppearance();
+        UpdateTabs(false);
+        Activated += async (_, _) => await RefreshStartupButtonAsync();
         _autoLogin.CheckedChanged += (_, _) => ChangePreferences(s => s.AutoLoginEnabled = _autoLogin.Checked);
         _ocr.CheckedChanged += (_, _) => ChangePreferences(s => s.OcrEnabled = _ocr.Checked);
         FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
         RefreshAccounts();
     }
-    public void SelectModule(ModuleId module)
-    {
-        Try(() =>
-        {
-            _store.Update(s => s.SelectedModule = module);
-            SelectedModule = module;
-            SetWebsiteView(false);
-            RefreshAccounts();
-        });
-    }
+    public void SelectModule(ModuleId module) => SwitchView(module);
     internal void SelectWebsites()
     {
-        SetWebsiteView(true);
+        SwitchView(null);
         _ = _websitePanel.EnsureLoadedAsync();
     }
     internal void ShowWebsiteNotice(WebsiteNotice notice) => _websitePanel.SetNotice(notice);
-    private void SetWebsiteView(bool show)
+    private void SwitchView(ModuleId? module)
     {
-        _showingWebsites = show;
-        _split.Visible = !show;
-        _websitePanel.Visible = show;
-        _websiteTab.Primary = show;
-        _easTab.Primary = !show && SelectedModule == ModuleId.Eas;
-        _newEraTab.Primary = !show && SelectedModule == ModuleId.NewEra;
-        if (show) _description.Text = "管理网站的默认账号，登录页会在 Windows 默认浏览器打开。";
+        bool websites = module is null;
+        if (_showingWebsites == websites && (websites || SelectedModule == module)) return;
+
+        var suspended = _viewport.SuspendPainting();
+        try { UpdateView(module, websites); }
+        finally { if (suspended) _viewport.ResumePainting(); }
+    }
+    private void UpdateView(ModuleId? module, bool websites)
+    {
+        _switching = true;
+        _page.SuspendLayout();
+        _workspace.SuspendLayout();
+        _details.SuspendLayout();
+        try
+        {
+            _showingWebsites = websites;
+            if (module is { } desktop)
+            {
+                if (SelectedModule != desktop)
+                {
+                    SelectedModule = desktop;
+                    LayoutState.LastDesktopModule = desktop;
+                    QueueLayoutSave();
+                }
+                RefreshAccounts();
+            }
+            else _description.Text = WebsiteDescription;
+            _split.Visible = !websites;
+            _websitePanel.Visible = websites;
+            UpdateTabs(LayoutState.AnimateTabs);
+        }
+        finally
+        {
+            _details.ResumeLayout(true);
+            _workspace.ResumeLayout(true);
+            _page.ResumeLayout(true);
+            _switching = false;
+        }
         LayoutWorkspace();
+    }
+    private void UpdateTabs(bool animate)
+    {
+        _websiteTab.SelectTab(_showingWebsites, animate);
+        _easTab.SelectTab(!_showingWebsites && SelectedModule == ModuleId.Eas, animate);
+        _newEraTab.SelectTab(!_showingWebsites && SelectedModule == ModuleId.NewEra, animate);
     }
     private AccountProfile? Selected => _grid.SelectedRows.Count == 1 ? _grid.SelectedRows[0].Tag as AccountProfile : null;
     public void ShowStatus(string value) => ShowStatus(SelectedModule, value);
@@ -78,33 +115,29 @@ public sealed partial class AccountsForm : Form
         _refreshing = true;
         try
         {
-            var selected = Selected?.Id; _grid.Rows.Clear();
-            foreach (var account in Current.Accounts.OrderByDescending(a => a.Id == Current.DefaultAccountId).ThenBy(a => a.Label))
-            {
-                var index = _grid.Rows.Add(account.Id == Current.DefaultAccountId ? "●" : "", account.Label, account.UserName);
-                _grid.Rows[index].Tag = account; if (account.Id == selected) _grid.Rows[index].Selected = true;
-            }
-            _easTab.Primary = SelectedModule == ModuleId.Eas; _newEraTab.Primary = SelectedModule == ModuleId.NewEra;
+            _grid.DisplayAccounts(Current, Selected?.Id);
             _autoLogin.Checked = Current.AutoLoginEnabled; _ocr.Checked = Current.OcrEnabled;
             _ocr.Visible = SelectedModule == ModuleId.Eas; _copy.Visible = SelectedModule == ModuleId.NewEra;
-            _description.Text = SelectedModule == ModuleId.Eas
-                ? "EasyAudit 与审计工具箱共用本模块的默认账号和设置，后台填写并识别验证码。\n无需停止鼠标键盘操作；页面被遮挡也可处理，最小化时等待恢复。"
-                : "在后台直接填写默认账号并登录，无需停止鼠标键盘操作。\n无需验证码；遇到异地登录提示时，最多再补填重试一次。";
+            _description.Text = SelectedModule == ModuleId.Eas ? EasDescription : NewEraDescription;
             _status.Text = _statuses.GetValueOrDefault(SelectedModule, Current.DefaultAccount is null ? "请先保存本模块账号并设置默认账号。" : "正在等待登录页。两个模块同时在托盘监听。");
         }
         finally { _refreshing = false; }
     }
-    private void RefreshStartupButton()
+    private async Task RefreshStartupButtonAsync()
     {
-        try { SetStartupButton(StartupTask.GetState()); }
-        catch (Exception) { SetStartupButton(StartupState.Unknown); }
+        var query = ++_startupQuery;
+        StartupState state;
+        try { state = await Task.Run(StartupTask.GetState); }
+        catch (Exception) { state = StartupState.Unknown; }
+        if (!IsDisposed && query == _startupQuery) SetStartupButton(state);
     }
     private void ToggleStartup()
     {
+        ++_startupQuery;
         try { SetStartupButton(StartupTask.Toggle()); }
         catch (Exception e)
         {
-            RefreshStartupButton();
+            _ = RefreshStartupButtonAsync();
             MessageBox.Show(this, "无法切换开机自启。请检查 Windows 任务计划程序。\n" + e.Message,
                 "开机自启", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
