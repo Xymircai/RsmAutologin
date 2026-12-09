@@ -15,15 +15,11 @@ function Test-Python3([string]$Executable, [string[]]$Prefix) {
     catch { return $false }
 }
 
-$config = Join-Path $sourceRoot 'artifacts\python-path.txt'
 $python = $env:RSM_PYTHON_EXE
-if (!$python -and (Test-Path -LiteralPath $config -PathType Leaf)) {
-    $python = (Get-Content -LiteralPath $config -Encoding UTF8 -Raw).Trim()
-}
 $prefix = @()
 if ($python) {
     if (!(Test-Path -LiteralPath $python -PathType Leaf) -or !(Test-Python3 $python @())) {
-        throw 'The configured RSM_PYTHON_EXE or artifacts/python-path.txt must point to a working Python 3.8+ executable.'
+        throw 'The configured RSM_PYTHON_EXE must point to a working Python 3.8+ executable.'
     }
 }
 else {
@@ -37,6 +33,16 @@ else {
             Where-Object { $_.Source -notlike '*\Microsoft\WindowsApps\python.exe' } |
             Where-Object { Test-Python3 $_.Source @() } | Select-Object -First 1
         if ($candidate) { $python = $candidate.Source }
+    }
+    if (!$python) {
+        $versionsRoot = Join-Path $env:USERPROFILE '.workbuddy\binaries\python\versions'
+        if (Test-Path -LiteralPath $versionsRoot -PathType Container) {
+            $candidate = Get-ChildItem -LiteralPath $versionsRoot -Directory | Sort-Object Name -Descending |
+                ForEach-Object { Join-Path $_.FullName 'python.exe' } |
+                Where-Object { (Test-Path -LiteralPath $_ -PathType Leaf) -and (Test-Python3 $_ @()) } |
+                Select-Object -First 1
+            if ($candidate) { $python = $candidate }
+        }
     }
     if (!$python) { throw 'Python 3.8+ is required. Install it or set RSM_PYTHON_EXE to an existing python.exe.' }
 }

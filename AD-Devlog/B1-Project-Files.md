@@ -22,7 +22,7 @@
 
 **初版 EXE SHA-256** `90165fdcab4a76fe487049200625df4d7dd3b93f5bd5af300655703504970404`
 
-初版为 `win-x64` 单文件，构建 SDK 为 `10.0.404`。原构建记录显示 Git HEAD 为 `2a2117f6d938c80672c51cabb07b197ab00465a5`，工作区有未提交内容。这个提交标识记录构建时的 Git 基点。原包的校验和构建记录在 `AC-Original Code/artifacts/current`。成功重建后，此目录记录当前交付，初版哈希仍以本页为准。初版 EXE 内置构建时的说明，新布局的用户指南随下一次重建嵌入。
+初版为 `win-x64` 单文件，构建 SDK 为 `10.0.404`。原构建记录显示 Git HEAD 为 `2a2117f6d938c80672c51cabb07b197ab00465a5`，工作区有未提交内容。这个提交标识记录构建时的 Git 基点。原包的校验和构建记录在项目同级工作区 `_RsmAutologin-build\current`。成功重建后，此目录记录当前交付，初版哈希仍以本页为准。初版 EXE 内置构建时的说明，新布局的用户指南随下一次重建嵌入。
 
 ## 当前进度
 
@@ -81,7 +81,7 @@
 
 | 验证 | 结果 |
 | --- | --- |
-| 构建与交付校验 | .NET SDK `10.0.404` 单文件构建通过，`AA-Program/EasLoginHelper.exe` 与 `AC-Original Code/artifacts/current` 校验文件同步更新，SHA-256 一致 |
+| 构建与交付校验 | .NET SDK `10.0.404` 单文件构建通过，`AA-Program/EasLoginHelper.exe` 与项目同级工作区 `current` 校验文件同步更新，SHA-256 一致 |
 | IPG 模块与四页签自检 | `AA-Program/EasLoginHelper.exe --ipg-selftest` 退出码 0，`ipg-selftest.json` 中 8 项检查全部通过（菜单分类、经典 Explorer 动词与锁图标组合分类、增量水位过滤与 `$baksd`/取消令牌、仅文件夹配置与 `FeatureUnlocked`/`LastScannedUtc`/默认关闭静默、弹窗匹配与 WASAPI 静音校验、真实 Shell 只读探测、隐藏入口与 10 秒连点 10 次解锁/中断/超时/持久化校验、四页签/精简两项右键菜单及失败文件明细弹窗校验） |
 | IPG 实机只读诊断 | `EasLoginHelper.exe --ipg-diagnose` 退出码 0，正常输出 `ipg-diagnose.json`（含 CLSID/DLL 版本、提权状态、锁图标叠加状态 `OverlayLocked`、原始菜单项及 Explorer 代理探测快照） |
 | 浏览器扩展离线测试 | `node --test` 7 项通过 |

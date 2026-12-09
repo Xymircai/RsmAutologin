@@ -6,13 +6,17 @@ $ProgressPreference = 'SilentlyContinue'
 Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')
 $sourceRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $sourceRoot '..'))
-$artifactsRoot = Join-Path $sourceRoot 'artifacts'
+$artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repositoryRoot '..\_RsmAutologin-build'))
 $projectFile = Join-Path $sourceRoot 'src\EasLoginHelper\EasLoginHelper.csproj'
 $project = [xml](Get-Content -LiteralPath $projectFile -Raw -Encoding UTF8)
 $version = [string]$project.Project.PropertyGroup.Version
-if (-not $OutputRoot) { $OutputRoot = 'artifacts\builds\EasLoginHelper-v' + $version + '-win-x64' }
-$outputDirectory = [System.IO.Path]::GetFullPath((Join-Path $sourceRoot $OutputRoot))
-if (-not $outputDirectory.StartsWith($artifactsRoot + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw '-OutputRoot must be below the project artifacts directory' }
+if (-not $OutputRoot) { $OutputRoot = Join-Path $artifactsRoot ('builds\EasLoginHelper-v' + $version + '-win-x64') }
+if ([System.IO.Path]::IsPathRooted($OutputRoot)) {
+    $outputDirectory = [System.IO.Path]::GetFullPath($OutputRoot)
+} else {
+    $outputDirectory = [System.IO.Path]::GetFullPath((Join-Path $sourceRoot $OutputRoot))
+}
+if (-not $outputDirectory.StartsWith($artifactsRoot + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw '-OutputRoot must be below the build workspace directory' }
 $tempParent = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd([System.IO.Path]::DirectorySeparatorChar)
 $scratchRoot = [System.IO.Path]::GetFullPath((Join-Path $tempParent ('RsmAutologin-build-' + [Guid]::NewGuid().ToString('N'))))
 [System.IO.Directory]::CreateDirectory($scratchRoot) | Out-Null

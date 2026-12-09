@@ -97,7 +97,7 @@ TUTORIAL = ROOT / "AB-Graphic" / "Tutorial"
 WEBSITE = CODE / "src" / "EasLoginHelper" / "Website"
 EXTENSION_SOURCE = CODE / "src" / "BrowserExtension"
 BUILD = CODE / "scripts" / "Build.ps1"
-ARTIFACTS = CODE / "artifacts"
+ARTIFACTS = ROOT.parent / "_RsmAutologin-build"
 CURRENT = ARTIFACTS / "current"
 BACKUP = ARTIFACTS / "tutorial-backup"
 GEN_CS = WEBSITE / "WebsiteTutorialContent.g.cs"
@@ -343,9 +343,12 @@ def staging():
 
 def replace_items(items, previous):
     """打包好的文件先进入暂存目录，再成组替换并在失败时倒序恢复。"""
+    allowed_roots = (ROOT.resolve(), ARTIFACTS.resolve())
     for incoming, target in items:
-        incoming.resolve().relative_to(ROOT)
-        target.resolve().relative_to(ROOT)
+        for path in (incoming, target):
+            resolved = path.resolve()
+            if not any(resolved == root or root in resolved.parents for root in allowed_roots):
+                raise ValueError("替换路径越出项目或构建工作区：%s" % resolved)
     previous.mkdir()
     undo = []
 
@@ -425,7 +428,7 @@ def verify(output, markers):
 def build_and_promote(work, markers, previous):
     output = work / "publish"
     subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(BUILD),
-                    "-OutputRoot", str(output.relative_to(CODE))], check=True, cwd=CODE)
+                    "-OutputRoot", str(output)], check=True, cwd=CODE)
     checksum = verify(output, markers)
     metadata = work / CURRENT.name
     metadata.mkdir()

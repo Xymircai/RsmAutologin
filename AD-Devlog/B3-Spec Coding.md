@@ -12,9 +12,9 @@
 运行程序需要 Windows x64。维护脚本另外需要 Python 3.8 或更高版本和 PowerShell，构建使用锁定的 .NET SDK `10.0.404`。首次获取 SDK 时校验下载文件并缓存到 `%LOCALAPPDATA%\RsmAutologin\BuildSdk\10.0.404`。测试浏览器扩展使用 Node.js。
 
 1. 在 `AA-Program/自定义内容.py` 修改教程配方，把新增图片放在 `AB-Graphic/Tutorial`。生成的 `WebsiteTutorialContent.g.cs` 和 `Tutorial.g.props` 随配方迁移，通过构建入口更新。
-2. 退出托盘中的当前交付程序，双击 `AA-Program/重新构建.bat`。脚本按 `RSM_PYTHON_EXE`、`AC-Original Code/artifacts/python-path.txt`、`py -3`、PATH 内 Python 的顺序寻找解释器。本机路径文件为 UTF-8 单行绝对路径。
-3. 重建暂存于 `AC-Original Code/artifacts`。校验教程资源、EXE SHA-256 和扩展文件后更新 `AA-Program`。`artifacts/current` 保存本次交付的校验与版本信息。
-4. 仅验证编译时，可从项目根运行下面的 PowerShell 命令。输出位于 `AC-Original Code/artifacts/builds`。可使用 `-OutputRoot 'artifacts\builds\local-check'` 指定编译输出，路径相对于 `AC-Original Code`。
+2. 退出托盘中的当前交付程序，双击 `AA-Program/重新构建.bat`。脚本按 `RSM_PYTHON_EXE`、`py -3`、PATH 内 Python、WorkBuddy 内置 Python 的顺序寻找解释器。
+3. 重建暂存于项目同级目录 `_RsmAutologin-build`（与项目同在 E: 盘、不在项目内，以保证交付文件的原子替换）。校验教程资源、EXE SHA-256 和扩展文件后更新 `AA-Program`。该工作区的 `current` 目录保存本次交付的校验与版本信息。
+4. 仅验证编译时，可从项目根运行下面的 PowerShell 命令。输出位于 `_RsmAutologin-build\builds`。`-OutputRoot` 可指定绝对路径或相对于 `AC-Original Code` 的相对路径，但必须位于该工作区内。
 
 ```powershell
 & '.\AC-Original Code\scripts\Build.ps1'
@@ -25,6 +25,6 @@ node --test '.\AC-Original Code\scripts\Test-WebsiteExtension.cjs'
 
 ## 验收与恢复
 
-- 核对 `AA-Program` 的四项结构及 `artifacts/current` 的哈希。检查扩展测试和 EXE 的 `--website-selftest`，后者在普通权限 Windows 桌面运行。用 `--selftest` 和 `--capture-selftest` 分别检查内置 OCR、后台捕获和模拟输入。记录退出码与报告。
+- 核对 `AA-Program` 的四项结构及项目同级 `_RsmAutologin-build\current` 的哈希。检查扩展测试和 EXE 的 `--website-selftest`，后者在普通权限 Windows 桌面运行。用 `--selftest` 和 `--capture-selftest` 分别检查内置 OCR、后台捕获和模拟输入。记录退出码与报告。
 - 变更教程时，用含图与无图步骤检查生成结果，并在应用内核对标签顺序。迁移目录时，从带空格与中文的临时副本测试首次重建和失败回退。
 - 构建失败后查看最早报错。修正配方或文件占用后重新运行。已生成过备份时，可以给 `自定义内容.py` 传 `--restore` 恢复上一组生成文件，再用对应配方重建。发生文件恢复错误时，以脚本报告的暂存目录为准核对和恢复。
