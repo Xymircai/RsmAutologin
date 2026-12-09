@@ -12,6 +12,9 @@ public sealed class TrayContext : ApplicationContext
     private readonly InputCoordinator _coordinator = new();
     private readonly NotifyIcon _tray = new();
     private readonly WebsiteWorkerClient _website = new();
+    private readonly IpgDecryptSettingsStore _ipgSettings;
+    private readonly IpgDecryptMonitor _ipgMonitor;
+    private readonly SynchronizationContext? _uiContext;
     private readonly System.Windows.Forms.Timer _websitePoll = new() { Interval = 700 };
     private readonly AccountsForm _accounts;
     private readonly RuntimeStatusWriter _runtime;
@@ -20,7 +23,7 @@ public sealed class TrayContext : ApplicationContext
     private readonly System.Windows.Forms.Timer _calibrationTimer = new() { Interval = 500 };
     private readonly System.Windows.Forms.Timer _requests = new() { Interval = 300 };
     private readonly EventWaitHandle? _showRequest;
-    private ToolStripMenuItem? _ocrMenu;
+    private ToolStripMenuItem? _ocrMenu, _ipgRootMenu, _ipgAutoMenu, _ipgSilentMenu, _ipgStopMenu, _ipgPauseMenu, _ipgStateMenu;
     private TargetPolicy? _easPolicy;
     private LoginMonitor? _monitor;
     private NewEraMonitor? _newEraMonitor;
@@ -32,7 +35,18 @@ public sealed class TrayContext : ApplicationContext
     {
         _settings = settings; _showRequest = showRequest;
         _runtime = new RuntimeStatusWriter(Path.GetDirectoryName(settings.FilePath)!);
-        _accounts = new AccountsForm(settings, new AccountService(settings, _vault), _website, _vault);
+        _ipgSettings = IpgDecryptSettingsStore.ForSettings(settings);
+        _ipgMonitor = new IpgDecryptMonitor(_ipgSettings);
+        _accounts = new AccountsForm(settings, new AccountService(settings, _vault), _website, _vault, _ipgMonitor);
+        _uiContext = SynchronizationContext.Current;
+        _ipgMonitor.StatusChanged += (message, notify) => PostToUi(() =>
+        {
+            if (_quitting) return;
+            if (_ipgStateMenu is not null) _ipgStateMenu.Text = message;
+            if (notify && _ipgSettings.Current.FeatureUnlocked) Balloon(IpgDecrypt.ModuleTitle + "：" + message);
+        });
+        _ipgMonitor.ConfigurationReloaded += () => PostToUi(RefreshMenus);
+        _ipgMonitor.BusyChanged += _ => PostToUi(RefreshMenus);
         _website.StatusChanged += notice =>
         {
             if (_quitting) return;
@@ -43,18 +57,22 @@ public sealed class TrayContext : ApplicationContext
         _accounts.ModuleFillRequested += (module, account, captcha) => { _accounts.Hide(); RequestFill(module, account, captcha); };
         _accounts.PreferencesChanged += module => { ConfigurationChanged(module); RefreshMenus(); PublishRuntime(); };
         _accounts.ModuleAccountsChanged += module => { ConfigurationChanged(module); _accounts.ShowStatus(module, Status(module)); };
+        _accounts.IpgFeatureUnlocked += () => UpdateTrayIpgVisibility(true);
         var menu = new ContextMenuStrip();
         menu.Items.Add("打开主窗口", null, (_, _) => ShowAccounts());
         menu.Items.Add(CreateModuleMenu(ModuleId.Eas)); menu.Items.Add(CreateModuleMenu(ModuleId.NewEra));
         menu.Items.Add(Website.ModuleTitle, null, (_, _) => ShowWebsites());
+        _ipgRootMenu = CreateIpgMenu();
+        menu.Items.Add(_ipgRootMenu);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("暂停全部", null, (_, _) => { _monitor?.Pause(true); _newEraMonitor?.Pause(true); RefreshMenus(); });
-        menu.Items.Add("恢复全部", null, (_, _) => { _monitor?.Pause(false); _newEraMonitor?.Pause(false); RefreshMenus(); });
+        menu.Items.Add("暂停全部", null, (_, _) => { _monitor?.Pause(true); _newEraMonitor?.Pause(true); _ipgMonitor.Pause(true); RefreshMenus(); });
+        menu.Items.Add("恢复全部", null, (_, _) => { _monitor?.Pause(false); _newEraMonitor?.Pause(false); _ipgMonitor.Pause(false); RefreshMenus(); });
         menu.Items.Add("打开使用说明", null, (_, _) => OpenInstructions());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("退出助手", null, (_, _) => ExitThread());
         _tray.ContextMenuStrip = menu; _tray.Icon = Branding.TrayIcon;
-        _tray.Text = "审计软件自动登录助手 · EAS / 新纪元 / 网站"; _tray.Visible = true;
+        UpdateTrayIpgVisibility(_ipgSettings.Current.FeatureUnlocked);
+        _tray.Visible = true;
         _tray.DoubleClick += (_, _) => ShowAccounts();
         CreateMonitor(ModuleId.Eas); CreateMonitor(ModuleId.NewEra);
         _ = _ocr.WarmupAsync();
@@ -101,6 +119,42 @@ public sealed class TrayContext : ApplicationContext
         return menu;
     }
 
+    private ToolStripMenuItem CreateIpgMenu()
+    {
+        var menu = new ToolStripMenuItem(IpgDecrypt.ModuleTitle);
+        menu.DropDownItems.Add("打开 IPG 快捷解密", null, (_, _) => ShowIpgDecrypt());
+        menu.DropDownItems.Add("立即解密全部路径", null, (_, _) => _ = _ipgMonitor.DecryptTargetsAsync());
+        _ipgStopMenu = new ToolStripMenuItem("停止当前扫描/解密", null, (_, _) => _ipgMonitor.CancelCurrentOperation()) { Enabled = false };
+        menu.DropDownItems.Add(_ipgStopMenu);
+        _ipgAutoMenu = new ToolStripMenuItem("后台自动监控并解密");
+        _ipgAutoMenu.Click += (_, _) =>
+        {
+            var next = !_ipgSettings.Current.AutoDecryptEnabled;
+            _ipgSettings.Update(s => s.AutoDecryptEnabled = next);
+            if (next && _ipgMonitor.Paused) _ipgMonitor.Pause(false);
+            _ipgMonitor.ConfigurationChanged(triggerInitialScan: next);
+            RefreshMenus();
+        };
+        menu.DropDownItems.Add(_ipgAutoMenu);
+        _ipgSilentMenu = new ToolStripMenuItem("静默解密（无提示弹窗）");
+        _ipgSilentMenu.Click += (_, _) =>
+        {
+            _ipgSettings.Update(s => s.SilentDecrypt = !s.SilentDecrypt);
+            _ipgMonitor.ConfigurationChanged();
+            RefreshMenus();
+        };
+        menu.DropDownItems.Add(_ipgSilentMenu);
+        _ipgPauseMenu = new ToolStripMenuItem("暂停自动监控");
+        _ipgPauseMenu.Click += (_, _) => { _ipgMonitor.Pause(!_ipgMonitor.Paused); RefreshMenus(); };
+        menu.DropDownItems.Add(_ipgPauseMenu);
+        menu.DropDownItems.Add("导出 IPG 诊断报告", null, async (_, _) => await ExportIpgDiagnosticsAsync());
+        menu.DropDownItems.Add("打开静默解密日志", null, (_, _) => OpenIpgSilentTraceLog());
+        menu.DropDownItems.Add(new ToolStripSeparator());
+        _ipgStateMenu = new ToolStripMenuItem(_ipgMonitor.Status) { Enabled = false };
+        menu.DropDownItems.Add(_ipgStateMenu);
+        return menu;
+    }
+
     private void CreateMonitor(ModuleId module)
     {
         try
@@ -144,6 +198,18 @@ public sealed class TrayContext : ApplicationContext
             _pauseMenus[module].Text = paused ? "恢复本模块" : "暂停本模块";
         }
         if (_ocrMenu is not null) _ocrMenu.Checked = _settings.Current.OcrEnabled;
+        UpdateTrayIpgVisibility(_ipgSettings.Current.FeatureUnlocked);
+        if (_ipgAutoMenu is not null) _ipgAutoMenu.Checked = _ipgSettings.Current.AutoDecryptEnabled;
+        if (_ipgSilentMenu is not null) _ipgSilentMenu.Checked = _ipgSettings.Current.SilentDecrypt;
+        if (_ipgStopMenu is not null) _ipgStopMenu.Enabled = _ipgMonitor.Busy;
+        if (_ipgPauseMenu is not null) _ipgPauseMenu.Text = _ipgMonitor.Paused ? "恢复自动监控" : "暂停自动监控";
+    }
+    private void UpdateTrayIpgVisibility(bool unlocked)
+    {
+        if (_ipgRootMenu is not null) _ipgRootMenu.Visible = unlocked;
+        _tray.Text = unlocked
+            ? "审计软件自动登录助手 · EAS / 新纪元 / 网站 / IPG"
+            : "审计软件自动登录助手 · EAS / 新纪元 / 网站";
     }
     private void ChangeSetting(Action action)
     {
@@ -166,6 +232,46 @@ public sealed class TrayContext : ApplicationContext
     {
         _accounts.SelectWebsites();
         ShowAccounts();
+    }
+    private void ShowIpgDecrypt()
+    {
+        _accounts.SelectIpgDecrypt();
+        ShowAccounts();
+    }
+    private async Task ExportIpgDiagnosticsAsync()
+    {
+        try
+        {
+            var path = await _ipgMonitor.WriteDiagnosticsAsync();
+            Balloon($"IPG 诊断报告已导出：{Path.GetFileName(path)}");
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            ShowWarning("无法导出 IPG 诊断报告：" + e.Message);
+        }
+    }
+    private void OpenIpgSilentTraceLog()
+    {
+        var path = IpgSilentTrace.LogFilePath;
+        try
+        {
+            if (File.Exists(path))
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+            else
+                MessageBox.Show("尚未生成静默解密日志。\n请先勾选「静默解密（无提示弹窗）」并执行一次解密操作后再查看。\n日志路径：" + path,
+                    IpgDecrypt.ModuleTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            ShowWarning("无法打开静默解密日志：" + e.Message);
+        }
+    }
+    private void PostToUi(Action action)
+    {
+        if (_quitting) return;
+        if (_uiContext is not null) _uiContext.Post(_ => { if (!_quitting) action(); }, null);
+        else action();
     }
     private void BeginCalibration()
     {
@@ -199,12 +305,12 @@ public sealed class TrayContext : ApplicationContext
     { using var info = new InformationForm(_accounts.Layouts); info.ShowDialog(_accounts); }
     protected override void ExitThreadCore()
     {
-        _quitting = true; _calibrationTimer.Stop(); _requests.Stop(); _websitePoll.Stop(); _website.Dispose(); _monitor?.Dispose(); _newEraMonitor?.Dispose(); _tray.Visible = false;
+        _quitting = true; _calibrationTimer.Stop(); _requests.Stop(); _websitePoll.Stop(); _website.Dispose(); _ipgMonitor.Dispose(); _monitor?.Dispose(); _newEraMonitor?.Dispose(); _tray.Visible = false;
         _accounts.Dispose(); _activity.Dispose(); _ocr.Dispose(); base.ExitThreadCore();
     }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _quitting = true; _calibrationTimer.Dispose(); _requests.Dispose(); _websitePoll.Dispose(); _website.Dispose(); _monitor?.Dispose(); _newEraMonitor?.Dispose(); _tray.Dispose(); }
+        if (disposing) { _quitting = true; _calibrationTimer.Dispose(); _requests.Dispose(); _websitePoll.Dispose(); _website.Dispose(); _ipgMonitor.Dispose(); _monitor?.Dispose(); _newEraMonitor?.Dispose(); _tray.Dispose(); }
         base.Dispose(disposing);
     }
 }

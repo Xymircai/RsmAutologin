@@ -3,7 +3,7 @@ namespace EasLoginHelper;
 
 internal sealed record Website(string Key, string Name, string EntryUrl, bool RequiresManualCaptcha = false)
 {
-    internal const string ModuleTitle = "Rsm网站登录";
+    internal const string ModuleTitle = "网站快捷登录";
     internal static readonly Website Mail = new("mail", "容诚邮箱系统", "https://mail.rccpa.com.cn/#/login");
     internal static readonly Website EasyGo = new("easygo", "EasyGo", "https://www.rccpa.com.cn/#/login");
     internal static readonly Website Download = new("download", "资源下载平台", "https://download.rsmchina.com.cn/#/login", true);

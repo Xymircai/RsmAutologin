@@ -19,7 +19,7 @@ public sealed partial class AccountsForm
     private readonly List<FlowLayoutPanel> _flows = [];
     private bool _layingOut, _layoutReady, _splitterMoving;
     private double? _splitRatio;
-    private (int Width, int Dpi) _descriptionSize;
+    private (int Width, int Dpi, string Text) _descriptionSize;
 
     private FlowLayoutPanel Flow(params Control[] controls)
     {
@@ -28,7 +28,7 @@ public sealed partial class AccountsForm
     }
     private void InitializeLayout()
     {
-        var preferredSize = new Size(720, 464);
+        var preferredSize = new Size(780, 476);
         Text = _title.Text; UiTheme.ConfigureWindow(this, preferredSize, new Size(440, 300));
         Load += (_, _) => ClientSize = new Size(ToDevicePixels(preferredSize.Width), ToDevicePixels(preferredSize.Height));
         _page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -39,10 +39,11 @@ public sealed partial class AccountsForm
         header.Controls.Add(_title, 0, 0);
         header.Controls.Add(CreateAppearanceButton(), 1, 0);
         _page.Controls.Add(header, 0, 0);
-        _easTab = new ModuleTabButton("EAS · EasyAudit / 审计工具箱", () => SelectModule(ModuleId.Eas));
-        _newEraTab = new ModuleTabButton("新纪元 · 账证查询", () => SelectModule(ModuleId.NewEra));
-        _websiteTab = new ModuleTabButton(Website.ModuleTitle, SelectWebsites);
-        _page.Controls.Add(Flow(_easTab, _newEraTab, _websiteTab), 0, 1);
+        _easTab = new ModuleTabButton("EAS快捷登录", OnEasTabClicked);
+        _newEraTab = new ModuleTabButton("新纪元快捷登录", () => { ResetIpgUnlockStreak(); SelectModule(ModuleId.NewEra); });
+        _websiteTab = new ModuleTabButton(Website.ModuleTitle, () => { ResetIpgUnlockStreak(); SelectWebsites(); });
+        _ipgTab = new ModuleTabButton(IpgDecrypt.ModuleTitle, SelectIpgDecrypt) { Visible = _ipgUnlocked };
+        _page.Controls.Add(Flow(_easTab, _newEraTab, _websiteTab, _ipgTab), 0, 1);
         _description.ForeColor = UiTheme.Muted; _page.Controls.Add(_description, 0, 2);
         _grid.DefaultCellStyle.Padding = new Padding(10, 6, 10, 6);
         _grid.ColumnHeadersDefaultCellStyle.Font = new Font(Font, FontStyle.Bold);
@@ -77,6 +78,7 @@ public sealed partial class AccountsForm
         _split.Panel2.AutoScroll = true; _split.Panel2.Controls.Add(_details);
         _workspace.Controls.Add(_split);
         _workspace.Controls.Add(_websitePanel);
+        _workspace.Controls.Add(_ipgPanel);
         _page.Controls.Add(_workspace, 0, 3);
         var footer = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, RowCount = 1, Margin = new Padding(0, 8, 0, 0) };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -155,6 +157,7 @@ public sealed partial class AccountsForm
         _split.Panel1.BackColor = _split.Panel2.BackColor = palette.Background;
         palette.ApplyGrid(_grid);
         _websitePanel.ApplyAppearance();
+        _ipgPanel.ApplyAppearance();
         _viewport.Invalidate(true);
     }
     private void LayoutWorkspace()
@@ -168,15 +171,15 @@ public sealed partial class AccountsForm
                 var width = Math.Max(120, (flow.Parent?.ClientSize.Width ?? _page.Width) - (flow.Parent?.Padding.Horizontal ?? 0));
                 if (flow.MaximumSize.Width != width) flow.MaximumSize = new Size(width, 0);
             }
-            // Keep the navigation and page origin still even when descriptions wrap differently.
+            // Fit the description height to the active module's text so single-line views avoid blank space.
             int textWidth = Math.Max(40, _page.ClientSize.Width - _page.Padding.Horizontal - _description.Margin.Horizontal);
-            if (_descriptionSize != (textWidth, DeviceDpi))
+            var descText = _description.Text ?? "";
+            if (_descriptionSize != (textWidth, DeviceDpi, descText))
             {
-                _descriptionSize = (textWidth, DeviceDpi);
-                int heightFor(string text) => TextRenderer.MeasureText(text, _description.Font, new Size(textWidth, int.MaxValue),
-                    TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
-                _description.MinimumSize = new Size(0, Math.Max(heightFor(WebsiteDescription),
-                    Math.Max(heightFor(EasDescription), heightFor(NewEraDescription))));
+                _descriptionSize = (textWidth, DeviceDpi, descText);
+                int descHeight = descText.Length == 0 ? 0 : TextRenderer.MeasureText(descText, _description.Font,
+                    new Size(textWidth, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+                _description.MinimumSize = new Size(0, descHeight);
             }
             var otherHeight = _page.Padding.Vertical;
             foreach (Control child in _page.Controls) if (child != _workspace) otherHeight += child.Height + child.Margin.Vertical;
@@ -186,7 +189,7 @@ public sealed partial class AccountsForm
             var minimum = Math.Max(ToDevicePixels(270), gridMinimum + _split.SplitterWidth + actionsHeight);
             var height = Math.Max(minimum, _viewport.ClientSize.Height - otherHeight - 2);
             if (Math.Abs(_page.RowStyles[3].Height - height) > 1) _page.RowStyles[3].Height = height;
-            if (_showingWebsites || _split.Height < gridMinimum + actionsMinimum + _split.SplitterWidth) return;
+            if (_view is not (MainView.Eas or MainView.NewEra) || _split.Height < gridMinimum + actionsMinimum + _split.SplitterWidth) return;
             if (_split.Panel1MinSize != gridMinimum) _split.Panel1MinSize = gridMinimum;
             if (_split.Panel2MinSize != actionsMinimum) _split.Panel2MinSize = actionsMinimum;
             var maximum = _split.Height - actionsMinimum - _split.SplitterWidth;
@@ -222,6 +225,7 @@ public sealed partial class AccountsForm
             if (_saveTimer.Enabled) _layouts.Save();
             _saveTimer.Dispose();
             _appearanceMenu.Dispose();
+            if (_ownsIpgMonitor) _ipgMonitor.Dispose();
         }
         base.Dispose(disposing);
     }

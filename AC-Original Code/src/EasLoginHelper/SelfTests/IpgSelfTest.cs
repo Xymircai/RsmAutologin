@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace EasLoginHelper;
+
+internal static class IpgSelfTest
+{
+    internal const string Argument = "--ipg-selftest";
+
+    internal static int Run()
+    {
+        var results = new Dictionary<string, bool>();
+        var testDirectory = Path.Combine(Path.GetTempPath(), "EasLoginHelper-ipg-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(testDirectory);
+        var settingsPath = Path.Combine(testDirectory, "settings.json");
+        var error = "";
+        try
+        {
+            // 1. Menu classification across English/Chinese/unencrypted/no-permission/not-installed
+            var enEncrypted = IpgShellDecryptor.ClassifyMenu("sample.docx", [
+                new("Decrypt file", "Decrypt file ", false, 1, false),
+                new("Encrypted File System", "", false, 0, true),
+                new("Fast Encryption", "Fast Encryption", true, 2, false),
+                new("Request decryption", "Request decryption", false, 4, false)
+            ]);
+            var zhEncrypted = IpgShellDecryptor.ClassifyMenu("sample.docx", [
+                new("文档加密系统", "", false, 0, true),
+                new("快速加密", "", true, 1, false),
+                new("解密文件", "", false, 2, false)
+            ]);
+            var unencrypted = IpgShellDecryptor.ClassifyMenu("plain.md", [
+                new("Decrypt file", "Decrypt file ", true, 1, false),
+                new("Fast Encryption", "Fast Encryption", false, 2, false),
+                new("Request decryption", "Request decryption", true, 4, false)
+            ]);
+            var noPerm = IpgShellDecryptor.ClassifyMenu("locked.docx", [
+                new("Decrypt file", "Decrypt file ", true, 1, false),
+                new("Fast Encryption", "Fast Encryption", true, 2, false),
+                new("Request decryption", "Request decryption", false, 4, false)
+            ]);
+            var notInstalled = IpgShellDecryptor.ClassifyMenu("other.txt", [
+                new("打开(&O)", "open", false, 1, false),
+                new("属性(&R)", "properties", false, 2, false)
+            ]);
+            results["IpgMenuClassification"] =
+                enEncrypted.State == IpgFileState.EncryptedCanDecrypt && enEncrypted.DecryptCommandOffset == 1 &&
+                zhEncrypted.State == IpgFileState.EncryptedCanDecrypt && zhEncrypted.DecryptCommandOffset == 2 &&
+                unencrypted.State == IpgFileState.NotEncrypted &&
+                noPerm.State == IpgFileState.EncryptedNoPermission &&
+                notInstalled.State == IpgFileState.IpgNotInstalled &&
+                IpgExplorerShellProxy.IsDecryptVerbName("解密文件") &&
+                IpgExplorerShellProxy.IsDecryptVerbName("&Decrypt file") &&
+                !IpgExplorerShellProxy.IsDecryptVerbName("申请解密") &&
+                !IpgExplorerShellProxy.IsDecryptVerbName("Request decryption") &&
+                IpgExplorerShellProxy.IsAnyIpgVerbName("申请解密") &&
+                IpgExplorerShellProxy.IsAnyIpgVerbName("申请外发") &&
+                IpgExplorerShellProxy.ClassifyExplorerVerbs("locked.docx", ["打开(&O)", "解密文件"], overlayLocked: true).State == IpgFileState.EncryptedCanDecrypt &&
+                IpgExplorerShellProxy.ClassifyExplorerVerbs("plain.docx", ["打开(&O)", "申请解密", "申请外发"], overlayLocked: false).State == IpgFileState.NotEncrypted &&
+                IpgExplorerShellProxy.ClassifyExplorerVerbs("locked.docx", ["打开(&O)", "申请解密", "申请外发"], overlayLocked: true).State == IpgFileState.ExplorerProxyReady &&
+                IpgExplorerShellProxy.ClassifyExplorerVerbs("locked.docx", ["打开(&O)"], overlayLocked: true).State == IpgFileState.ExplorerProxyReady &&
+                IpgExplorerShellProxy.ClassifyExplorerVerbs("plain.txt", ["打开(&O)", "属性(&R)"], overlayLocked: false).State == IpgFileState.IpgNotInstalled;
+
+            // 2. Folder enumeration, temp/Office lock file skipping, and IPG internal folder skipping
+            var subDir = Path.Combine(testDirectory, "sub");
+            var baksdDir = Path.Combine(testDirectory, "$baksd");
+            Directory.CreateDirectory(subDir);
+            Directory.CreateDirectory(baksdDir);
+            var normalFile = Path.Combine(testDirectory, "report.txt");
+            var lockFile = Path.Combine(testDirectory, "~$report.docx");
+            var tmpFile = Path.Combine(testDirectory, "draft.tmp");
+            var nestedFile = Path.Combine(subDir, "nested.txt");
+            var baksdFile = Path.Combine(baksdDir, "backup.docx");
+            File.WriteAllText(normalFile, "ok");
+            File.WriteAllText(lockFile, "lock");
+            File.WriteAllText(tmpFile, "tmp");
+            File.WriteAllText(nestedFile, "nested");
+            File.WriteAllText(baksdFile, "bak");
+            var oldTime = DateTime.UtcNow.AddHours(-2);
+            File.SetCreationTimeUtc(normalFile, oldTime);
+            File.SetLastWriteTimeUtc(normalFile, oldTime);
+            var dirTarget = new IpgTargetEntry { Path = testDirectory, IsDirectory = true };
+            var flat = IpgShellDecryptor.EnumerateFiles(dirTarget, includeSubdirectories: false);
+            var deep = IpgShellDecryptor.EnumerateFiles(dirTarget, includeSubdirectories: true);
+            var incremental = IpgShellDecryptor.EnumerateFilesDetailed(dirTarget, includeSubdirectories: true, sinceUtc: DateTime.UtcNow.AddMinutes(-5));
+            using var cancelledCts = new CancellationTokenSource();
+            cancelledCts.Cancel();
+            var cancelledEnum = IpgShellDecryptor.EnumerateFiles(dirTarget, includeSubdirectories: true, cancelledCts.Token);
+            results["IpgFileEnumeration"] =
+                flat.Count == 1 && flat.Contains(normalFile, StringComparer.OrdinalIgnoreCase) &&
+                deep.Count == 2 && deep.Contains(nestedFile, StringComparer.OrdinalIgnoreCase) &&
+                !deep.Contains(baksdFile, StringComparer.OrdinalIgnoreCase) &&
+                incremental.IncrementalApplied &&
+                incremental.SkippedHistoricalCount == 1 &&
+                incremental.Files.Length == 1 &&
+                incremental.Files.Contains(nestedFile, StringComparer.OrdinalIgnoreCase) &&
+                cancelledEnum.Count == 0;
+
+            // 3. Settings store persistence, normalization & dedup (directory-only)
+            var ipgStorePath = Path.Combine(testDirectory, "ipg-decrypt.json");
+            var ipgStore = new IpgDecryptSettingsStore(ipgStorePath);
+            var added = ipgStore.AddTargets([
+                (normalFile, false),
+                (testDirectory + Path.DirectorySeparatorChar, true),
+                (testDirectory.ToUpperInvariant(), true),
+                (subDir, true)
+            ]);
+            var defaultSilentOff = !ipgStore.Current.SilentDecrypt;
+            var defaultHidden = !ipgStore.Current.FeatureUnlocked;
+            ipgStore.Update(s => { s.FeatureUnlocked = true; s.AutoDecryptEnabled = true; s.IncludeSubdirectories = false; s.SilentDecrypt = true; });
+            var watermark = new DateTime(2026, 12, 9, 2, 30, 0, DateTimeKind.Utc);
+            ipgStore.UpdateTargetWatermark(ipgStore.Current.Targets[0].Id, watermark);
+            var reloaded = new IpgDecryptSettingsStore(ipgStorePath);
+            results["IpgSettingsStore"] =
+                defaultSilentOff &&
+                defaultHidden &&
+                reloaded.Current.FeatureUnlocked &&
+                added == 2 &&
+                reloaded.Current.Targets.Count == 2 &&
+                reloaded.Current.Targets.All(t => t.IsDirectory) &&
+                reloaded.Current.Targets[0].LastScannedUtc == watermark &&
+                reloaded.Current.AutoDecryptEnabled &&
+                !reloaded.Current.IncludeSubdirectories &&
+                reloaded.Current.SilentDecrypt &&
+                reloaded.RemoveTargets([reloaded.Current.Targets[0].Id]) == 1 &&
+                reloaded.Current.Targets.Count == 1;
+
+            int mutedSessions;
+            using (var scope = new IpgSilentDecryptScope(true))
+            {
+                scope.EnsureActivated();
+                mutedSessions = scope.MutedSessionCount;
+            }
+            results["IpgPopupMatcher"] =
+                IpgPopupSuppressor.MatchesCompletionDialog("#32770", "信息", ["解密文件完成！", "确定"]) &&
+                IpgPopupSuppressor.MatchesCompletionDialog("#32770", "提示", ["解密成功！", "确定"]) &&
+                IpgPopupSuppressor.MatchesCompletionDialog("#32770", "Information", ["Decrypt file complete", "OK"]) &&
+                !IpgPopupSuppressor.MatchesCompletionDialog("#32770", "信息", ["文件正被占用，无法解密", "确定"]) &&
+                !IpgPopupSuppressor.MatchesCompletionDialog("#32770", "信息", ["解密完成，但部分文件失败", "确定"]) &&
+                !IpgPopupSuppressor.MatchesCompletionDialog("WindowsForms10.Window.8.app.0", "审计软件自动登录助手", ["解密文件完成！"]) &&
+                IpgPopupSuppressor.IsIpgHelperProcessName("sdhelper2.exe") &&
+                !IpgPopupSuppressor.IsIpgHelperProcessName("notepad.exe") &&
+                mutedSessions >= 1;
+
+            // 4. Real Shell IContextMenu read-only inspection on a clean temp file (never mutates/decrypts)
+            var realInspect = IpgShellDecryptor.InspectFile(normalFile);
+            results["IpgShellReadOnlyInspect"] =
+                realInspect.State is IpgFileState.NotEncrypted or IpgFileState.IpgNotInstalled;
+
+            // 5. Main window hidden-by-default IPG tab, 10-clicks-in-10s unlock, 4-tab switching, and appearance updates
+            File.WriteAllText(settingsPath, """{"SchemaVersion":2,"Eas":{"Accounts":[]},"NewEra":{"Accounts":[]},"SelectedModule":0}""");
+            var desktop = new SettingsStore(settingsPath, persistMigration: false);
+            var clock = new TestClock();
+            using var worker = new WebsiteWorkerClient();
+            worker.Dispose();
+            using var form = new AccountsForm(desktop, new AccountService(desktop, new CredentialVault()), worker, clock: clock);
+            var unlockedEventCount = 0;
+            form.IpgFeatureUnlocked += () => unlockedEventCount++;
+            var controls = Descendants(form).ToArray();
+            var ipgPanel = controls.OfType<IpgDecryptPanel>().Single();
+            var sitePanel = controls.OfType<WebsitePanel>().Single();
+            var split = controls.OfType<SplitContainer>().Single();
+            var tabs = controls.OfType<ModuleTabButton>().ToArray();
+            var easTab = tabs.Single(t => t.Text == "EAS快捷登录");
+            var newEraTab = tabs.Single(t => t.Text == "新纪元快捷登录");
+            var ipgTab = tabs.Single(t => t.Text == IpgDecrypt.ModuleTitle);
+            var ipgGrid = Descendants(ipgPanel).OfType<DataGridView>().Single();
+            var rowMenu = ipgGrid.ContextMenuStrip!;
+            var rowMenuTexts = rowMenu.Items.Cast<ToolStripItem>().Select(i => i.Text ?? "").ToArray();
+            results["IpgPanelInMainWindow"] = ipgPanel.FindForm() == form &&
+                tabs.Select(t => t.Text).SequenceEqual(["EAS快捷登录", "新纪元快捷登录", "网站快捷登录", "IPG快捷解密"]) &&
+                !ipgTab.Visible &&
+                rowMenuTexts.Length == 2 &&
+                rowMenuTexts[0].StartsWith("查看失败文件", StringComparison.Ordinal) &&
+                rowMenuTexts[1] == "在资源管理器中定位" &&
+                Descendants(ipgPanel).OfType<RoundedButton>().All(b => b.Text != "添加文件") &&
+                Descendants(ipgPanel).OfType<RoundedButton>().Any(b => b.Text == "添加文件夹") &&
+                Descendants(ipgPanel).OfType<RoundedButton>().Any(b => b.Text == "移除文件夹") &&
+                Descendants(ipgPanel).OfType<RoundedButton>().Any(b => b.Text == "停止扫描" && !b.Enabled) &&
+                Descendants(ipgPanel).OfType<CheckBox>().Any(c => c.Text == "静默解密（无提示弹窗）" && !c.Checked);
+
+            form.Opacity = 0;
+            form.ShowInTaskbar = false;
+            form.Show();
+            System.Windows.Forms.Application.DoEvents();
+            var initiallyThreeVisible = tabs.Where(t => t.Visible).Select(t => t.Text)
+                .SequenceEqual(["EAS快捷登录", "新纪元快捷登录", "网站快捷登录"]);
+
+            // 9 clicks within 10s must NOT unlock
+            for (var i = 0; i < 9; i++) { easTab.PerformClick(); clock.Now += TimeSpan.FromMilliseconds(500); }
+            var stillHiddenAfter9 = !ipgTab.Visible && unlockedEventCount == 0;
+
+            // Clicking another tab resets streak, so 5 clicks after switch must NOT unlock
+            newEraTab.PerformClick();
+            for (var i = 0; i < 5; i++) { easTab.PerformClick(); clock.Now += TimeSpan.FromMilliseconds(300); }
+            var stillHiddenAfterBreak = !ipgTab.Visible && unlockedEventCount == 0;
+
+            // Advancing past 10s window expires previous clicks, so 5 more clicks must NOT unlock
+            clock.Now += TimeSpan.FromSeconds(11);
+            for (var i = 0; i < 5; i++) { easTab.PerformClick(); clock.Now += TimeSpan.FromMilliseconds(300); }
+            var stillHiddenAfterTimeout = !ipgTab.Visible && unlockedEventCount == 0;
+
+            // 5 more consecutive clicks within the same 10s window (10 total in <10s) MUST unlock
+            for (var i = 0; i < 5; i++) { easTab.PerformClick(); clock.Now += TimeSpan.FromMilliseconds(300); }
+            System.Windows.Forms.Application.DoEvents();
+            var unlockedNow = ipgTab.Visible && unlockedEventCount == 1 &&
+                IpgDecryptSettingsStore.ForSettings(desktop).Current.FeatureUnlocked;
+
+            // Reopening with the same settings preserves unlocked visibility
+            bool persistedOnReopen;
+            using (var reopened = new AccountsForm(desktop, new AccountService(desktop, new CredentialVault()), worker))
+            {
+                reopened.Opacity = 0;
+                reopened.ShowInTaskbar = false;
+                reopened.Show();
+                System.Windows.Forms.Application.DoEvents();
+                persistedOnReopen = Descendants(reopened).OfType<ModuleTabButton>()
+                    .Single(t => t.Text == IpgDecrypt.ModuleTitle).Visible;
+            }
+            results["IpgHiddenUnlockGesture"] = initiallyThreeVisible && stillHiddenAfter9 &&
+                stillHiddenAfterBreak && stillHiddenAfterTimeout && unlockedNow && persistedOnReopen;
+
+            var switched = true;
+            foreach (var tab in tabs.Reverse().Concat(tabs))
+            {
+                tab.PerformClick();
+                System.Windows.Forms.Application.DoEvents();
+                var website = tab.Text == Website.ModuleTitle;
+                var ipg = tab.Text == IpgDecrypt.ModuleTitle;
+                switched &= tab.Primary && tabs.Count(t => t.Primary) == 1 &&
+                    sitePanel.Visible == website && ipgPanel.Visible == ipg && split.Visible == (!website && !ipg);
+            }
+            var menu = controls.OfType<RoundedButton>().Single(b => b.AccessibleName == "外观").ContextMenuStrip!;
+            foreach (var choice in menu.Items.OfType<ToolStripMenuItem>().Where(c => c.Tag is UiPalette))
+                choice.PerformClick();
+            using var failedDialog = new IpgFailedFilesForm(testDirectory, [
+                new IpgFailedFileRecord(normalFile, "解密失败", "测试失败详情", DateTime.UtcNow)
+            ]);
+            failedDialog.Opacity = 0;
+            failedDialog.ShowInTaskbar = false;
+            failedDialog.Show();
+            System.Windows.Forms.Application.DoEvents();
+            var failedDialogOk = Descendants(failedDialog).OfType<DataGridView>().Single().Rows.Count == 1;
+            results["FourTabSwitchingAndTheme"] = switched && ipgPanel.BackColor == form.BackColor && failedDialogOk;
+        }
+        catch (Exception failure) { error = failure.GetType().Name + ": " + failure.Message; }
+        finally
+        {
+            if (Directory.Exists(testDirectory))
+            {
+                try { Directory.Delete(testDirectory, true); }
+                catch (IOException) { }
+            }
+        }
+
+        var success = error.Length == 0 && results.Count == 8 && results.Values.All(value => value);
+        SettingsStore.WriteAtomically(Path.Combine(SettingsStore.DataDirectory, "ipg-selftest.json"),
+            new { Success = success, Checks = results, ErrorCode = error, CreatedUtc = DateTime.UtcNow });
+        return success ? 0 : 1;
+    }
+
+    private static IEnumerable<Control> Descendants(Control root) =>
+        root.Controls.Cast<Control>().SelectMany(child => Descendants(child).Prepend(child));
+
+    private sealed class TestClock : TimeProvider
+    {
+        internal DateTimeOffset Now = new(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+}

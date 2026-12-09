@@ -20,6 +20,7 @@
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="**/*-副本*.cs" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="[1.32.0]" />
     <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="EasLoginHelper.Branding.Icon" />
     <EmbeddedResource Include="$(RsmOcrRoot)/common_old.onnx" LogicalName="EasLoginHelper.Ocr.Model" />

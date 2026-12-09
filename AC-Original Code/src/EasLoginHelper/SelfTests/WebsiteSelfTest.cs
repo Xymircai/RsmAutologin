@@ -88,9 +88,12 @@ internal static class WebsiteSelfTest
             using var form = new AccountsForm(desktop, new AccountService(desktop, new CredentialVault()), worker);
             var controls = Descendants(form).ToArray();
             var siteSelector = controls.OfType<WebsiteSelector>().Single();
+            var ipgPanel = controls.OfType<IpgDecryptPanel>().Single();
             results["WebsitePanelInMainWindow"] = siteSelector.FindForm() == form &&
                 controls.OfType<WebsitePanel>().Single().FindForm() == form &&
-                controls.OfType<RoundedButton>().Count(button => button.Text == "Rsm网站登录") == 1;
+                controls.OfType<RoundedButton>().Count(button => button.Text == "网站快捷登录") == 1;
+            results["IpgPanelInMainWindow"] = ipgPanel.FindForm() == form &&
+                controls.OfType<RoundedButton>().Count(button => button.Text == IpgDecrypt.ModuleTitle) == 1;
             results["WebsiteSelectorLabels"] = siteSelector.AccessibilityObject.Value == "容诚邮箱系统" &&
                 Website.All.Select(site => site.Name).SequenceEqual(["容诚邮箱系统", "EasyGo", "资源下载平台"]);
             var accountFile = File.ReadAllText(path);
@@ -100,15 +103,74 @@ internal static class WebsiteSelfTest
             var tabs = controls.OfType<ModuleTabButton>().ToArray();
             var split = controls.OfType<SplitContainer>().Single();
             var sitePanel = controls.OfType<WebsitePanel>().Single();
-            var switched = true;
+            var easTab = tabs.Single(t => t.Text == "EAS快捷登录");
+            var ipgTab = tabs.Single(t => t.Text == IpgDecrypt.ModuleTitle);
+            var switched = tabs.Length == 4 && !ipgTab.Visible;
+            for (var i = 0; i < 10; i++) easTab.PerformClick();
+            System.Windows.Forms.Application.DoEvents();
+            switched &= ipgTab.Visible;
             foreach (var tab in tabs.Reverse().Concat(tabs).Concat(tabs.Reverse()))
             {
                 tab.PerformClick();
                 System.Windows.Forms.Application.DoEvents();
                 var website = tab.Text == Website.ModuleTitle;
-                switched &= tab.Primary && tabs.Count(t => t.Primary) == 1 && sitePanel.Visible == website && split.Visible != website;
+                var ipg = tab.Text == IpgDecrypt.ModuleTitle;
+                switched &= tab.Primary && tabs.Count(t => t.Primary) == 1 &&
+                    sitePanel.Visible == website && ipgPanel.Visible == ipg && split.Visible == (!website && !ipg);
             }
             results["ModuleSwitching"] = switched && File.ReadAllText(path) == accountFile;
+
+            var ipgEnEncrypted = IpgShellDecryptor.ClassifyMenu("sample.docx", [
+                new("Decrypt file", "Decrypt file ", false, 1, false),
+                new("Encrypted File System", "", false, 0, true),
+                new("Fast Encryption", "Fast Encryption", true, 2, false),
+                new("Request decryption", "Request decryption", false, 4, false)
+            ]);
+            var ipgZhEncrypted = IpgShellDecryptor.ClassifyMenu("sample.docx", [
+                new("文档加密系统", "", false, 0, true),
+                new("快速加密", "", true, 1, false),
+                new("解密文件", "", false, 2, false)
+            ]);
+            var ipgUnencrypted = IpgShellDecryptor.ClassifyMenu("plain.md", [
+                new("Decrypt file", "Decrypt file ", true, 1, false),
+                new("Fast Encryption", "Fast Encryption", false, 2, false),
+                new("Request decryption", "Request decryption", true, 4, false)
+            ]);
+            var ipgNoPerm = IpgShellDecryptor.ClassifyMenu("locked.docx", [
+                new("Decrypt file", "Decrypt file ", true, 1, false),
+                new("Fast Encryption", "Fast Encryption", true, 2, false),
+                new("Request decryption", "Request decryption", false, 4, false)
+            ]);
+            var ipgMissing = IpgShellDecryptor.ClassifyMenu("other.txt", [
+                new("打开(&O)", "open", false, 1, false),
+                new("属性(&R)", "properties", false, 2, false)
+            ]);
+            results["IpgMenuClassification"] =
+                ipgEnEncrypted.State == IpgFileState.EncryptedCanDecrypt && ipgEnEncrypted.DecryptCommandOffset == 1 &&
+                ipgZhEncrypted.State == IpgFileState.EncryptedCanDecrypt && ipgZhEncrypted.DecryptCommandOffset == 2 &&
+                ipgUnencrypted.State == IpgFileState.NotEncrypted &&
+                ipgNoPerm.State == IpgFileState.EncryptedNoPermission &&
+                ipgMissing.State == IpgFileState.IpgNotInstalled;
+
+            var ipgStorePath = Path.Combine(testDirectory, "ipg-decrypt.json");
+            var ipgStore = new IpgDecryptSettingsStore(ipgStorePath);
+            var subDir = Path.Combine(testDirectory, "sub");
+            Directory.CreateDirectory(subDir);
+            var sampleFile = Path.Combine(testDirectory, "demo.docx");
+            File.WriteAllText(sampleFile, "test");
+            var addedCount = ipgStore.AddTargets([
+                (sampleFile, false),
+                (testDirectory + Path.DirectorySeparatorChar, true),
+                (testDirectory.ToUpperInvariant(), true),
+                (subDir, true)
+            ]);
+            ipgStore.Update(s => { s.AutoDecryptEnabled = true; s.IncludeSubdirectories = false; });
+            var reloadedIpg = new IpgDecryptSettingsStore(ipgStorePath);
+            results["IpgSettingsStore"] = addedCount == 2 && reloadedIpg.Current.Targets.Count == 2 &&
+                reloadedIpg.Current.Targets.All(t => t.IsDirectory) &&
+                reloadedIpg.Current.AutoDecryptEnabled && !reloadedIpg.Current.IncludeSubdirectories &&
+                reloadedIpg.RemoveTargets([reloadedIpg.Current.Targets[0].Id]) == 1 &&
+                reloadedIpg.Current.Targets.Count == 1;
             var menu = controls.OfType<RoundedButton>().Single(b => b.AccessibleName == "外观").ContextMenuStrip!;
             var choices = menu.Items.OfType<ToolStripMenuItem>().ToArray();
             results["DefaultSandPalette"] = choices.Single(c => c.Tag is UiPalette && c.Checked).Tag is UiPalette { Key: "sand" } &&
@@ -132,12 +194,11 @@ internal static class WebsiteSelfTest
             }
             if (Directory.Exists(testDirectory))
             {
-                foreach (var file in Directory.EnumerateFiles(testDirectory, "*.json")) File.Delete(file);
-                Directory.Delete(testDirectory);
+                Directory.Delete(testDirectory, true);
             }
         }
 
-        var success = error.Length == 0 && results.Count == 21 && results.Values.All(value => value);
+        var success = error.Length == 0 && results.Count == 24 && results.Values.All(value => value);
         SettingsStore.WriteAtomically(Path.Combine(SettingsStore.DataDirectory, "website-selftest.json"),
             new { Success = success, Checks = results, ErrorCode = error, CreatedUtc = DateTime.UtcNow });
         return success ? 0 : 1;

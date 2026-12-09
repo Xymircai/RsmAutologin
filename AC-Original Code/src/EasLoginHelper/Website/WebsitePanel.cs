@@ -30,7 +30,7 @@ internal sealed class WebsitePanel : Panel
     {
         _worker = worker;
         Dock = DockStyle.Fill;
-        var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6 };
+        var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Margin = Padding.Empty };
         page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -38,11 +38,13 @@ internal sealed class WebsitePanel : Panel
         page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var siteActions = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Top, ColumnCount = 2 };
+        var siteActions = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Top, ColumnCount = 2, Margin = new Padding(0, 0, 0, 8) };
         siteActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         siteActions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _sites.Margin = Padding.Empty;
         siteActions.Controls.Add(_sites, 0, 0);
         _launch = UiTheme.Button("打开网站", async () => await RequestAsync("open"), true);
+        _launch.Padding = new Padding(14, 7, 14, 7);
         _launch.Margin = new Padding(8, 0, 0, 0);
         siteActions.Controls.Add(_launch, 1, 0);
         page.Controls.Add(siteActions, 0, 0);
@@ -55,23 +57,34 @@ internal sealed class WebsitePanel : Panel
         card.Controls.Add(_accounts);
         page.Controls.Add(card, 0, 1);
 
-        _edit = UiTheme.Button("修改", () => Edit(Selection));
-        _delete = UiTheme.Button("删除", async () => await DeleteAsync());
-        _makeDefault = UiTheme.Button("设为默认", async () =>
+        RoundedButton ActionButton(string text, Action click)
+        {
+            var button = UiTheme.Button(text, click);
+            button.Padding = new Padding(10, 7, 10, 7);
+            button.Margin = new Padding(0, 0, 8, 6);
+            return button;
+        }
+        _edit = ActionButton("修改", () => Edit(Selection));
+        _delete = ActionButton("删除", async () => await DeleteAsync());
+        _makeDefault = ActionButton("设为默认", async () =>
         { if (Selection is { } profile) await RequestAsync("default", profile.Id); });
-        _add = UiTheme.Button("新增账号", () => Edit(null));
-        _tutorial = UiTheme.Button("网站登录教程", () =>
+        _add = ActionButton("新增账号", () => Edit(null));
+        _tutorial = ActionButton("网站登录教程", () =>
         {
             using var tutorial = new WebsiteTutorialForm();
             tutorial.ShowDialog(FindForm());
         });
         _tutorial.SoftGreen = true;
         var actions = UiTheme.DialogActions(_add, _edit, _delete, _makeDefault, _tutorial);
+        actions.Margin = new Padding(0, 8, 0, 0);
         page.Controls.Add(actions, 0, 2);
+        _autoLogin.Margin = new Padding(0, 2, 0, 4);
         page.Controls.Add(_autoLogin, 0, 3);
         _help.ForeColor = UiTheme.Muted;
+        _help.Margin = new Padding(0, 0, 0, 4);
         page.Controls.Add(_help, 0, 4);
         _status.ForeColor = UiTheme.Blue;
+        _status.Margin = Padding.Empty;
         page.Controls.Add(_status, 0, 5);
         Controls.Add(page);
 
@@ -163,7 +176,7 @@ internal sealed class WebsitePanel : Panel
             _settings = await _worker.SendAsync(new WebsiteRequest("save", site.Key, id, label, user, password))
                 ?? throw new IOException("网站账号未保存。");
             _loaded = true;
-        }, profile);
+        }, profile, site.Vault.Read);
         if (editor.ShowDialog(FindForm()) == DialogResult.OK && !IsDisposed) RefreshAccounts(profile?.Id);
     }
 

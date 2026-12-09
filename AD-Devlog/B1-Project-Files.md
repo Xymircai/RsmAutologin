@@ -55,3 +55,36 @@
 
 - EXE SHA-256 `7d104091df0467365e09ce0a270eb0f194c6b0b30d80948dece4589d482a4c8e`
 - ZIP SHA-256 `fb914b5ca8ce9f35bc3e406cd77d92db61ec1e46f4806f2115835e7aabb79014`
+
+## 2026-12-04 v0.5.5 本地重建
+
+「修改账号」窗口直接显示当前 Windows 用户凭据管理器中的已保存密码。可编辑密码后保存，留空时保留原密码。
+
+| 验证 | 结果 |
+| --- | --- |
+| 重建与校验 | .NET SDK `10.0.404` 构建成功。`AA-Program` 四项结构、教程标记、扩展文件和 EXE SHA-256 校验通过 |
+| 账号编辑 | 临时凭据的明文显示、保存、重新打开、留空、取消、新增账号遮蔽和凭据缺失等 9 项检查通过 |
+| 网站与界面 | `--website-selftest` 退出码 0，`website-selftest.json` 中 21 项通过。浏览器扩展离线测试 7 项通过 |
+| OCR 与后台捕获 | `--selftest` 退出码 0，`environment-selftest.json` 返回 `SelfTest.Ready`。`--capture-selftest` 退出码 0，`capture-selftest.json` 显示捕获成功 |
+
+- EXE SHA-256 `d747fbc45b9a4d8b03d0e5429c20cdac78032772186f27229e6562e4b7fefb00`
+
+## 2026-12-09 v0.5.5 新增「IPG快捷解密」模块（隐藏解锁入口、增量水位扫描、Explorer 代理与静默诊断日志）并优化界面排版
+
+主窗口默认仅显示「EAS快捷登录」「新纪元快捷登录」「网站快捷登录」三个页签（托盘菜单与内置说明同样默认隐藏 IPG 入口）。在 10 秒内连续点击 10 次「EAS快捷登录」按钮后，会持久化解锁 `FeatureUnlocked` 并立即显示第四个页签「IPG快捷解密」与对应托盘子菜单。「IPG快捷解密」通过非提权桌面用户工作进程（`--ipg-worker`）优先在普通完整性上下文调用 IP-Guard 原生「文档加密系统 → 解密文件」（`TSafeDocContext` / `IContextMenu` + `IContextMenu2` + 全壳菜单回退 + `IpgExplorerShellProxy` 经 `explorer.exe` 进程外 COM `Verbs()`/`DoIt()` 代理回退，解决部分机器第三方进程被 IP-Guard 屏蔽右键菜单项导致「未检测到 IP-Guard」的问题），专注文件夹级批量解密：
+- **隐藏解锁入口**：默认 `FeatureUnlocked = false` 时隐藏主窗口「IPG快捷解密」页签、托盘子菜单、托盘提示词中的 IPG 标识及后台监控；在 10 秒滑动窗口内连续点击 10 次「EAS快捷登录」（中途点击其他页签或超时则重置计数）即可解锁并持久化保存到 `ipg-decrypt.json`。
+- **增量水位扫描**：首次添加目标文件夹时自动执行一次全量扫描与解密并持久化基准时间戳 `LastScannedUtc`；后续刷新状态、手动解密及后台自动监控仅扫描创建时间或修改时间在基准时间（含 2 秒缓冲）之后的新增/变更文件，自动跳过历史文件；勾选「包含子文件夹」开启时会自动重置基准以覆盖新增子目录。
+- **可控操作、零闪现静默与诊断**：支持添加/移除文件夹、自动跳过 `$baksd`/`$LBak` 等系统目录、文件夹拖入、扫描/解密实时进度与手动「停止扫描」中断、后台自动监控、默认关闭的「静默解密（无提示弹窗）」开关（预热 IPG 进程/预存隐藏窗口以消除 330ms 钩子阻塞，创建瞬间零像素裁剪 `SetWindowRgn(0,0,0,0)` + Alpha=0 + 屏外隐藏 + 不抢焦点，匹配「解密文件完成！/解密成功」自动关闭并配合 `SPI_SETBEEP` + WASAPI 静音；含 `ipg-silent-trace.log` 毫秒级遥测日志与托盘「打开静默解密日志」）及「导出 IPG 诊断报告」。
+- **经典菜单（「显示更多选项」）与 Explorer 代理适配**：兼容 Windows 11 现代菜单（`SDContext3` AppX）未出现、仅在经典菜单（「显示更多选项」，`TSafeDocContext` / `sdcontext64.dll`）中出现「解密文件」与「文档加密系统」的场景；`IpgShellDecryptor` 补齐真实父目录 PIDL、`HKCR\*` 键及 `CMF_EXPLORE` / `CMF_EXTENDEDVERBS` 探测，`IpgExplorerShellProxy` 识别资源管理器中的全部 IP-Guard 经典动词（含「申请解密」「申请外发」等）并结合 `sdfileicon64.dll` 锁图标叠加检测与 `InvokeVerbEx` 回退调用，同时提高网络盘 RPC 超时与自动重连稳定性。
+- **失败/异常文件右键明细**：记录每个文件夹解密失败、待确认、无解密权限或检查异常的具体文件；目标文件夹列表行右键菜单仅保留「查看失败文件（N / 无）」与「在资源管理器中定位」两项，点击「查看失败文件」弹出明细窗口展示文件名、状态、原因说明与完整路径，支持双击/按钮在资源管理器中定位及一键复制全部路径。
+- **界面排版**：优化「网站快捷登录」页面说明高度与控件间距，减少留白并提升账号列表空间利用率。
+
+| 验证 | 结果 |
+| --- | --- |
+| 构建与交付校验 | .NET SDK `10.0.404` 单文件构建通过，`AA-Program/EasLoginHelper.exe` 与 `AC-Original Code/artifacts/current` 校验文件同步更新，SHA-256 一致 |
+| IPG 模块与四页签自检 | `AA-Program/EasLoginHelper.exe --ipg-selftest` 退出码 0，`ipg-selftest.json` 中 8 项检查全部通过（菜单分类、经典 Explorer 动词与锁图标组合分类、增量水位过滤与 `$baksd`/取消令牌、仅文件夹配置与 `FeatureUnlocked`/`LastScannedUtc`/默认关闭静默、弹窗匹配与 WASAPI 静音校验、真实 Shell 只读探测、隐藏入口与 10 秒连点 10 次解锁/中断/超时/持久化校验、四页签/精简两项右键菜单及失败文件明细弹窗校验） |
+| IPG 实机只读诊断 | `EasLoginHelper.exe --ipg-diagnose` 退出码 0，正常输出 `ipg-diagnose.json`（含 CLSID/DLL 版本、提权状态、锁图标叠加状态 `OverlayLocked`、原始菜单项及 Explorer 代理探测快照） |
+| 浏览器扩展离线测试 | `node --test` 7 项通过 |
+| 桌面会话相关自检说明 | 当前非交互终端会话下无法访问交互桌面 Explorer 窗口与图形捕获，真实桌面环境下可运行 `--website-selftest` 与 `--selftest` 复核 |
+
+- EXE SHA-256 `12a3783273616ce1ad83b95084caf5b3800976a22b43904ebfa72ee161c841ae`

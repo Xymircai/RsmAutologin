@@ -15,6 +15,8 @@ internal static class Program
             return WebsiteBrowserBridge.Run(args[0]);
         if (args is [WebsiteWorker.Argument, var token, var parent, var user])
             return WebsiteWorker.RunAsync(token, parent, user).GetAwaiter().GetResult();
+        if (args is [IpgWorker.Argument, var ipgToken, var ipgParent, var ipgUser])
+            return IpgWorker.RunAsync(ipgToken, ipgParent, ipgUser).GetAwaiter().GetResult();
 
         FormsApplication.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         FormsApplication.EnableVisualStyles();
@@ -22,6 +24,12 @@ internal static class Program
         try
         {
             if (args is [WebsiteSelfTest.Argument]) return Diagnostics.IsElevated() ? 1 : WebsiteSelfTest.Run();
+            if (args is [IpgSelfTest.Argument]) return IpgSelfTest.Run();
+            if (args is [IpgDiagnostics.Argument])
+            {
+                IpgDiagnostics.WriteAsync(new IpgDecryptSettingsStore()).GetAwaiter().GetResult();
+                return 0;
+            }
 
             var module = ModuleId.Eas;
             var startInTray = args is [StartupTask.Argument];

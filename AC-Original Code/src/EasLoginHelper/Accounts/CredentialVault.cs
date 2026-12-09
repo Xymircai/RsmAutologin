@@ -112,6 +112,8 @@ public sealed class AccountService
     public void Save(Guid id, string label, string userName, string password)
         => SaveSecret(id, label, userName, password.AsSpan());
 
+    internal CredentialSecret? ReadPassword(Guid id) => _vault.Read(id);
+
     private void SaveSecret(Guid id, string label, string userName, ReadOnlySpan<char> password)
     {
         label = label.Trim(); userName = userName.Trim();
