@@ -7,6 +7,16 @@ using Microsoft.Win32.SafeHandles;
 
 namespace EasLoginHelper;
 
+internal enum IpgTerminalDialogKind
+{
+    None,
+    Success,
+    NoValidFile,
+    Failure
+}
+
+internal sealed record IpgTerminalDialog(long Sequence, IpgTerminalDialogKind Kind, string Title, string Text);
+
 internal sealed class IpgSilentDecryptScope : IDisposable
 {
     private readonly bool _enabled;
@@ -23,12 +33,14 @@ internal sealed class IpgSilentDecryptScope : IDisposable
     internal int DismissedCount => _suppressor?.DismissedCount ?? 0;
     internal int MutedSessionCount => _suppressor?.MutedSessionCount ?? 0;
     internal bool BeepSuppressed => _suppressor?.BeepSuppressed ?? false;
+    internal long TerminalSequence => _suppressor?.TerminalSequence ?? 0;
+    internal IpgTerminalDialog? GetTerminalDialogAfter(long sequence) => _suppressor?.GetTerminalDialogAfter(sequence);
 
     internal void EnsureActivated()
     {
-        if (!_enabled || _disposed || _suppressor is not null) return;
-        IpgSilentTrace.WriteScoped(_sw, "Scope", $"Activate start (elevated={Diagnostics.IsElevated()}, pid={Environment.ProcessId})");
-        _suppressor = new IpgPopupSuppressor(_sw);
+        if (_disposed || _suppressor is not null) return;
+        IpgSilentTrace.WriteScoped(_sw, "Scope", $"Activate start (elevated={Diagnostics.IsElevated()}, pid={Environment.ProcessId}, silent={_enabled})");
+        _suppressor = new IpgPopupSuppressor(_sw, _enabled);
         IpgSilentTrace.WriteScoped(_sw, "Scope",
             $"Activate ready (mutedSessions={_suppressor.MutedSessionCount}, beepSuppressed={_suppressor.BeepSuppressed})");
     }
@@ -89,16 +101,21 @@ internal sealed class IpgPopupSuppressor : IDisposable
     private static readonly IntPtr HwndBottom = new(1);
 
     private readonly Stopwatch _sw;
+    private readonly bool _suppressUi;
     private readonly ManualResetEventSlim _ready = new(false);
     private readonly ConcurrentDictionary<uint, (bool IsIpg, string Name)> _pidInfoCache = new();
     private readonly Dictionary<IntPtr, (long OriginalExStyle, RECT OriginalRect, long CloakedAtTick)> _cloaked = new();
     private readonly HashSet<IntPtr> _dismissedWindows = [];
     private readonly HashSet<IntPtr> _knownPreexistingWindows = [];
     private readonly HashSet<IntPtr> _loggedCandidates = [];
+    private readonly HashSet<IntPtr> _terminalWindows = [];
+    private readonly object _terminalLock = new();
     private readonly Thread _hookThread;
     private SystemSoundsMuteScope? _audioScope;
+    private IpgTerminalDialog? _lastTerminalDialog;
     private IntPtr _previousForeground;
     private uint _hookThreadId;
+    private long _terminalSequence;
     private int _dismissedCount;
     private int _mutedSessionCount;
     private volatile bool _beepSuppressed;
@@ -108,10 +125,18 @@ internal sealed class IpgPopupSuppressor : IDisposable
     internal int DismissedCount => Volatile.Read(ref _dismissedCount);
     internal int MutedSessionCount => Volatile.Read(ref _mutedSessionCount);
     internal bool BeepSuppressed => _beepSuppressed;
+    internal long TerminalSequence { get { lock (_terminalLock) return _terminalSequence; } }
 
-    internal IpgPopupSuppressor(Stopwatch? sw = null)
+    internal IpgTerminalDialog? GetTerminalDialogAfter(long sequence)
+    {
+        lock (_terminalLock)
+            return _lastTerminalDialog is { } dialog && dialog.Sequence > sequence ? dialog : null;
+    }
+
+    internal IpgPopupSuppressor(Stopwatch? sw = null, bool suppressUi = true)
     {
         _sw = sw ?? Stopwatch.StartNew();
+        _suppressUi = suppressUi;
         _hookThread = new Thread(HookLoop)
         {
             IsBackground = true,
@@ -137,10 +162,10 @@ internal sealed class IpgPopupSuppressor : IDisposable
         _hookThreadId = GetCurrentThreadId();
         PeekMessageW(out _, IntPtr.Zero, 0, 0, 0);
 
-        using var audioScope = new SystemSoundsMuteScope(_sw);
+        using var audioScope = _suppressUi ? new SystemSoundsMuteScope(_sw) : null;
         _audioScope = audioScope;
-        _mutedSessionCount = audioScope.MutedSessionCount;
-        _beepSuppressed = audioScope.BeepSuppressed;
+        _mutedSessionCount = audioScope?.MutedSessionCount ?? 0;
+        _beepSuppressed = audioScope?.BeepSuppressed ?? false;
 
         _previousForeground = GetForegroundWindow();
         PrewarmIpgProcessesAndWindows();
@@ -171,8 +196,8 @@ internal sealed class IpgPopupSuppressor : IDisposable
             if (dialogHook != IntPtr.Zero) UnhookWinEvent(dialogHook);
             if (createShowHook != IntPtr.Zero) UnhookWinEvent(createShowHook);
             UncloakAllRemaining();
-            audioScope.LogActiveAudioSnapshot("PreDispose");
-            if (DismissedCount > 0)
+            audioScope?.LogActiveAudioSnapshot("PreDispose");
+            if (DismissedCount > 0 && audioScope is not null)
                 audioScope.WaitUntilSystemSoundsQuiet(1600);
             _audioScope = null;
             GC.KeepAlive(callback);
@@ -243,6 +268,7 @@ internal sealed class IpgPopupSuppressor : IDisposable
 
     private void MaybeCloakOnCreate(IntPtr hwnd, string sourceEvent)
     {
+        if (!_suppressUi) return;
         if (!IsWindow(hwnd) || _cloaked.ContainsKey(hwnd) || _dismissedWindows.Contains(hwnd) || _knownPreexistingWindows.Contains(hwnd)) return;
         if (!IsLikelyIpgDialogCandidate(hwnd, out var pid, out var procName, out var className)) return;
 
@@ -355,6 +381,7 @@ internal sealed class IpgPopupSuppressor : IDisposable
 
         var isVisible = IsWindowVisible(hwnd);
         var matched = MatchesCompletionDialog(className, title, childTexts);
+        var terminalKind = ClassifyTerminalDialog(className, title, childTexts);
 
         if ((isIpgProc || isCloaked || matched) && _loggedCandidates.Add(hwnd))
         {
@@ -364,7 +391,20 @@ internal sealed class IpgPopupSuppressor : IDisposable
                 $"cls='{className}' title='{IpgSilentTrace.Truncate(title, 40)}' okBtn=0x{okButton.ToInt64():X} matched={matched} kids=[{preview}]");
         }
 
-        if (matched)
+        if (terminalKind != IpgTerminalDialogKind.None && _terminalWindows.Add(hwnd))
+        {
+            var content = string.Join(" | ", childTexts.Where(t => !IsButtonLabelOnly(t)));
+            IpgTerminalDialog dialog;
+            lock (_terminalLock)
+            {
+                dialog = new IpgTerminalDialog(++_terminalSequence, terminalKind, title, IpgSilentTrace.Truncate(content, 500));
+                _lastTerminalDialog = dialog;
+            }
+            IpgSilentTrace.WriteScoped(_sw, "Terminal",
+                $"seq={dialog.Sequence} kind={dialog.Kind} title='{IpgSilentTrace.Truncate(title, 40)}' text='{IpgSilentTrace.Truncate(dialog.Text, 120)}'");
+        }
+
+        if (_suppressUi && terminalKind != IpgTerminalDialogKind.None)
         {
             if (!isCloaked)
             {
@@ -398,7 +438,7 @@ internal sealed class IpgPopupSuppressor : IDisposable
             _dismissedWindows.Add(hwnd);
             var total = Interlocked.Increment(ref _dismissedCount);
             IpgSilentTrace.WriteScoped(_sw, "Dismiss",
-                $"ev={sourceEvent} hwnd=0x{hwnd.ToInt64():X} pid={pid}({procName}) wasVis={isVisible} wasCloaked={isCloaked} " +
+                $"ev={sourceEvent} hwnd=0x{hwnd.ToInt64():X} pid={pid}({procName}) wasVis={isVisible} wasCloaked={isCloaked} kind={terminalKind} " +
                 $"hideOk={hideOk} post1={post1}(err={err1}) post2={post2}(err={err2}) totalDismissed={total}");
             _audioScope?.LogActiveAudioSnapshot("OnDismiss");
             return;
@@ -408,10 +448,32 @@ internal sealed class IpgPopupSuppressor : IDisposable
         {
             var preview = string.Join(" | ", childTexts.Select(t => IpgSilentTrace.Truncate(t, 40)));
             IpgSilentTrace.WriteScoped(_sw, "Uncloak",
-                $"Non-completion dialog hwnd=0x{hwnd.ToInt64():X} title='{IpgSilentTrace.Truncate(title, 40)}' kids=[{preview}] -> restoring");
+                $"Non-terminal dialog hwnd=0x{hwnd.ToInt64():X} title='{IpgSilentTrace.Truncate(title, 40)}' kids=[{preview}] -> restoring");
             UncloakWindow(hwnd, cloakInfo.OriginalExStyle, cloakInfo.OriginalRect);
             _cloaked.Remove(hwnd);
         }
+    }
+
+    internal static IpgTerminalDialogKind ClassifyTerminalDialog(string className, string title, IEnumerable<string> childTexts)
+    {
+        if (className.StartsWith("WindowsForms10.", StringComparison.OrdinalIgnoreCase)) return IpgTerminalDialogKind.None;
+        var texts = childTexts.Select(t => t.Trim()).Where(t => t.Length > 0).ToArray();
+        if (texts.Any(t => t.Contains("没有合法的文件", StringComparison.Ordinal) ||
+            t.Contains("No valid file", StringComparison.OrdinalIgnoreCase)))
+            return IpgTerminalDialogKind.NoValidFile;
+
+        if (texts.Any(t => t.Contains("失败", StringComparison.Ordinal) ||
+            t.Contains("错误", StringComparison.Ordinal) ||
+            t.Contains("无法", StringComparison.Ordinal) ||
+            t.Contains("占用", StringComparison.Ordinal) ||
+            t.Contains("权限", StringComparison.Ordinal) ||
+            t.Contains("fail", StringComparison.OrdinalIgnoreCase) ||
+            t.Contains("error", StringComparison.OrdinalIgnoreCase)))
+            return IpgTerminalDialogKind.Failure;
+
+        return MatchesCompletionDialog(className, title, texts)
+            ? IpgTerminalDialogKind.Success
+            : IpgTerminalDialogKind.None;
     }
 
     private bool IsLikelyIpgDialogCandidate(IntPtr hwnd, out uint pid, out string procName, out string className)

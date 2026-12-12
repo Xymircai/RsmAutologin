@@ -364,8 +364,17 @@ public sealed class IpgDecryptMonitor : IDisposable
             return (new IpgTargetStatus(target.Id, "已停止", 0, 0, false, false), 0, 0, 0, 0, 0, 0, 0, false);
 
         var files = enumResult.Files;
+        if (_targetFailedFiles.TryGetValue(target.Id, out var previousFailures))
+        {
+            var retryFiles = previousFailures
+                .Where(r => r.Category is "待确认" or "解密失败")
+                .Select(r => r.Path)
+                .Where(File.Exists);
+            files = files.Concat(retryFiles).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
         if (files.Length == 0)
         {
+            _targetFailedFiles[target.Id] = [];
             if (enumResult.IncrementalApplied && enumResult.SkippedHistoricalCount > 0)
             {
                 _store.UpdateTargetWatermark(target.Id, scanStartedUtc);
@@ -444,7 +453,7 @@ public sealed class IpgDecryptMonitor : IDisposable
         if (!ipgMissing && !token.IsCancellationRequested && decrypted == 0 && already == 0 && noPerm == 0 && unconfirmed == 0 && failed == 0 && ipgMissingCount > 0)
             ipgMissing = true;
 
-        if (!token.IsCancellationRequested && !ipgMissing)
+        if (!token.IsCancellationRequested && !ipgMissing && unconfirmed == 0 && failed == 0)
             _store.UpdateTargetWatermark(target.Id, scanStartedUtc);
 
         string statusText;
@@ -453,7 +462,7 @@ public sealed class IpgDecryptMonitor : IDisposable
         else if (ipgMissing) statusText = clientPresent ? "IP-Guard 菜单不可用" : "未检测到 IP-Guard";
         else
         {
-            var baselineTag = $"基线 {scanStartedUtc.ToLocalTime():HH:mm}";
+            var baselineTag = $"上次扫描时间：{scanStartedUtc.ToLocalTime():HH:mm}";
             var parts = new List<string>();
             if (decrypted > 0) parts.Add(enumResult.IncrementalApplied ? $"增量已解密 {decrypted}" : $"已解密 {decrypted}");
             if (noPerm > 0) parts.Add($"无权限 {noPerm}");
@@ -538,9 +547,10 @@ public sealed class IpgDecryptMonitor : IDisposable
                 };
             }
 
-            // Arm High-integrity silent popup/audio suppression BEFORE the unelevated desktop worker invokes IP-Guard.
+            // Arm High-integrity popup observation BEFORE the unelevated desktop worker invokes IP-Guard.
             silentScope.EnsureActivated();
             var dismissedBefore = silentScope.DismissedCount;
+            var terminalBefore = silentScope.TerminalSequence;
             IpgSilentTrace.WriteScoped(silentScope.Clock, "Decrypt", "Sending decrypt RPC to DesktopWorker");
             var reply = await _worker.SendAsync(new IpgWorkerRequest("decrypt", filePath, Silent: silent), TimeSpan.FromSeconds(35), token);
             IpgSilentTrace.WriteScoped(silentScope.Clock, "Decrypt",
@@ -549,16 +559,62 @@ public sealed class IpgDecryptMonitor : IDisposable
             {
                 if (res.Outcome == IpgDecryptOutcome.Decrypted)
                     silentScope.WaitForPopupAfterDecrypt(dismissedBefore + 1, 900, token);
-                return res;
+                return await ConfirmUnconfirmedAsync(filePath, res, silentScope, terminalBefore, token);
             }
         }
 
         IpgSilentTrace.WriteScoped(silentScope.Clock, "Decrypt",
             $"InProcessPath ext={IpgSilentTrace.SafeExtension(filePath)} silent={silent}");
+        var terminalBeforeFallback = silentScope.TerminalSequence;
         var inProcRes = await _sta.RunAsync(() => IpgShellDecryptor.DecryptFile(filePath, silent, silentScope, token), token);
         IpgSilentTrace.WriteScoped(silentScope.Clock, "Decrypt",
             $"InProcessPath outcome={inProcRes.Outcome} detail='{IpgSilentTrace.Truncate(inProcRes.Detail, 50)}'");
-        return inProcRes;
+        return await ConfirmUnconfirmedAsync(filePath, inProcRes, silentScope, terminalBeforeFallback, token);
+    }
+
+    internal static IpgFileDecryptResult? MapTerminalDialog(string filePath, IpgTerminalDialog? dialog) => dialog?.Kind switch
+    {
+        IpgTerminalDialogKind.NoValidFile => new IpgFileDecryptResult(filePath, IpgDecryptOutcome.AlreadyDecrypted,
+            "IP-Guard 提示“没有合法的文件”，按未加密文件处理"),
+        IpgTerminalDialogKind.Failure => new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Failed,
+            "IP-Guard 解密失败：" + (string.IsNullOrWhiteSpace(dialog.Text) ? dialog.Title : dialog.Text)),
+        _ => null
+    };
+
+    private async Task<IpgFileDecryptResult> ConfirmUnconfirmedAsync(string filePath, IpgFileDecryptResult result,
+        IpgSilentDecryptScope silentScope, long terminalBefore, CancellationToken token)
+    {
+        if (result.Outcome != IpgDecryptOutcome.Unconfirmed) return result;
+
+        var timeoutAt = Environment.TickCount64 + 30000;
+        IpgTerminalDialog? observed = null;
+        while (!token.IsCancellationRequested)
+        {
+            if (silentScope.GetTerminalDialogAfter(terminalBefore) is { } terminal)
+            {
+                observed = terminal;
+                if (MapTerminalDialog(filePath, terminal) is { } terminalResult)
+                {
+                    IpgSilentTrace.WriteScoped(silentScope.Clock, "Decrypt",
+                        $"TerminalResult seq={terminal.Sequence} outcome={terminalResult.Outcome} detail='{IpgSilentTrace.Truncate(terminalResult.Detail, 120)}'");
+                    return terminalResult;
+                }
+            }
+
+            var inspection = await InspectFileAsync(filePath, token);
+            if (inspection.State == IpgFileState.NotEncrypted)
+                return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Decrypted, "已解密（延迟状态确认）");
+            if (inspection.State == IpgFileState.EncryptedNoPermission)
+                return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.NoPermission, "本机无解密授权");
+
+            if (Environment.TickCount64 >= timeoutAt) break;
+            await Task.Delay(250, token);
+        }
+
+        var detail = observed?.Kind == IpgTerminalDialogKind.Success
+            ? "IP-Guard 已提示解密完成，但文件状态在 30 秒内仍未刷新"
+            : result.Detail;
+        return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Unconfirmed, detail);
     }
 
     private static string IpgUnavailableStatusMessage() =>
@@ -658,6 +714,7 @@ public sealed class IpgDecryptMonitor : IDisposable
             var ipgMissing = false;
             var silent = _store.Current.SilentDecrypt;
             var affectedTargetIds = new HashSet<Guid>();
+            var decryptedTargetIds = new HashSet<Guid>();
             var targets = _store.Current.Targets.ToArray();
 
             IpgSilentTrace.Write($"=== AutoMonitor drain start (version={Branding.FileVersion}, elevated={Diagnostics.IsElevated()}, ready={ready.Count}, silent={silent}, useWorker={_worker.CanUseDesktopWorker}) ===");
@@ -668,14 +725,15 @@ public sealed class IpgDecryptMonitor : IDisposable
                 if (ShouldSkipCooldown(file)) continue;
 
                 var result = await DecryptFileAsync(file, silent, silentScope, _stopping.Token);
-                if (result.Outcome == IpgDecryptOutcome.Decrypted)
+                if (result.Outcome is IpgDecryptOutcome.Decrypted or IpgDecryptOutcome.AlreadyDecrypted)
                 {
-                    decrypted++;
+                    if (result.Outcome == IpgDecryptOutcome.Decrypted) decrypted++;
                     _cooldowns.TryRemove(file, out _);
                     foreach (var target in targets)
                     {
                         if (!TargetOwnsFile(target, file)) continue;
                         affectedTargetIds.Add(target.Id);
+                        if (result.Outcome == IpgDecryptOutcome.Decrypted) decryptedTargetIds.Add(target.Id);
                         RemoveFailedFile(target.Id, file);
                     }
                 }
@@ -709,14 +767,21 @@ public sealed class IpgDecryptMonitor : IDisposable
             {
                 PublishStatus("后台监控：" + IpgUnavailableStatusMessage(), false);
             }
-            else if (decrypted > 0)
+            else if (affectedTargetIds.Count > 0)
             {
                 var doneUtc = DateTime.UtcNow;
-                PublishStatus($"后台监控已自动解密 {decrypted} 个新增/更新文件。", !silent);
+                if (decrypted > 0) PublishStatus($"后台监控已自动解密 {decrypted} 个新增/更新文件。", !silent);
                 foreach (var target in targets.Where(t => affectedTargetIds.Contains(t.Id)))
                 {
-                    _store.UpdateTargetWatermark(target.Id, doneUtc);
-                    var updatedStatus = new IpgTargetStatus(target.Id, $"后台已自动解密（基线 {doneUtc.ToLocalTime():HH:mm}）", 0, 0, false, false);
+                    var wasDecrypted = decryptedTargetIds.Contains(target.Id);
+                    if (wasDecrypted) _store.UpdateTargetWatermark(target.Id, doneUtc);
+                    var remaining = GetFailedFiles(target.Id).Count;
+                    var text = remaining > 0
+                        ? $"后台异常 {remaining} 个（右键可查看）"
+                        : wasDecrypted
+                            ? $"后台已自动解密（上次扫描时间：{doneUtc.ToLocalTime():HH:mm}）"
+                            : "后台检查完成（无需解密）";
+                    var updatedStatus = new IpgTargetStatus(target.Id, text, 0, 0, false, false, remaining);
                     _targetStatuses[target.Id] = updatedStatus;
                     TargetStatusUpdated?.Invoke(updatedStatus);
                 }

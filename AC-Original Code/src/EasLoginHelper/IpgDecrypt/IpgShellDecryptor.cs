@@ -53,6 +53,44 @@ internal static class IpgShellDecryptor
             name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase);
     }
 
+    internal static bool HasNativeContainerSignature(string filePath)
+    {
+        var extension = Path.GetExtension(filePath);
+        var isZip = extension.Equals(".zip", StringComparison.OrdinalIgnoreCase) ||
+            extension.Equals(".xlsx", StringComparison.OrdinalIgnoreCase);
+        var is7z = extension.Equals(".7z", StringComparison.OrdinalIgnoreCase);
+        if (!isZip && !is7z) return false;
+
+        try
+        {
+            Span<byte> header = stackalloc byte[6];
+            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var read = stream.Read(header);
+            if (is7z)
+                return read == header.Length && header[0] == 0x37 && header[1] == 0x7A && header[2] == 0xBC &&
+                    header[3] == 0xAF && header[4] == 0x27 && header[5] == 0x1C;
+            return read >= 4 && header[0] == 0x50 && header[1] == 0x4B &&
+                ((header[2] == 0x03 && header[3] == 0x04) ||
+                 (header[2] == 0x05 && header[3] == 0x06) ||
+                 (header[2] == 0x07 && header[3] == 0x08));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static IpgFileInspection GuardNativeContainerInspection(IpgFileInspection inspection)
+    {
+        if (inspection.State != IpgFileState.EncryptedCanDecrypt ||
+            !HasNativeContainerSignature(inspection.Path) ||
+            IpgExplorerShellProxy.IsOcularOverlayLocked(inspection.Path))
+            return inspection;
+
+        return new IpgFileInspection(inspection.Path, IpgFileState.NotEncrypted,
+            "检测到标准 ZIP/7Z/XLSX 文件头且未发现 IP-Guard 加密锁，无需解密");
+    }
+
     internal static IReadOnlyList<string> EnumerateFiles(IpgTargetEntry target, bool includeSubdirectories,
         CancellationToken token = default) =>
         EnumerateFilesDetailed(target, includeSubdirectories, sinceUtc: null, token).Files;
@@ -203,7 +241,7 @@ internal static class IpgShellDecryptor
             {
                 var actualSource = usedDirect ? "direct" : "shell";
                 var items = ReadMenuItems(cm, hMenu);
-                var inspection = ClassifyMenu(filePath, items);
+                var inspection = GuardNativeContainerInspection(ClassifyMenu(filePath, items));
                 return new IpgDetailedInspection(inspection, actualSource, items.Count, items.ToArray());
             });
         }

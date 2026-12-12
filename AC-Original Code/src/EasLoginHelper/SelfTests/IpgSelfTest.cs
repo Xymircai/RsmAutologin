@@ -139,6 +139,31 @@ internal static class IpgSelfTest
                 !IpgPopupSuppressor.IsIpgHelperProcessName("notepad.exe") &&
                 mutedSessions >= 1;
 
+            var nativeZip = Path.Combine(testDirectory, "native.zip");
+            var native7z = Path.Combine(testDirectory, "native.7z");
+            var nativeXlsx = Path.Combine(testDirectory, "native.xlsx");
+            var customZip = Path.Combine(testDirectory, "custom.zip");
+            File.WriteAllBytes(nativeZip, [0x50, 0x4B, 0x03, 0x04, 0, 0]);
+            File.WriteAllBytes(native7z, [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]);
+            File.WriteAllBytes(nativeXlsx, [0x50, 0x4B, 0x03, 0x04, 0, 0]);
+            File.WriteAllBytes(customZip, [0x53, 0x5A, 0x4B, 0x4A, 0x3D, 0xA7]);
+            var noValidDialog = new IpgTerminalDialog(1, IpgTerminalDialogKind.NoValidFile, "信息", "没有合法的文件");
+            var failureDialog = new IpgTerminalDialog(2, IpgTerminalDialogKind.Failure, "错误",
+                "解密文件完成！有1个文件解密失败！[code 0x40004]");
+            results["IpgTerminalResultMapping"] =
+                IpgShellDecryptor.HasNativeContainerSignature(nativeZip) &&
+                IpgShellDecryptor.HasNativeContainerSignature(native7z) &&
+                IpgShellDecryptor.HasNativeContainerSignature(nativeXlsx) &&
+                !IpgShellDecryptor.HasNativeContainerSignature(customZip) &&
+                !IpgShellDecryptor.HasNativeContainerSignature(normalFile) &&
+                IpgPopupSuppressor.ClassifyTerminalDialog("#32770", "信息", ["没有合法的文件", "确定"]) == IpgTerminalDialogKind.NoValidFile &&
+                IpgPopupSuppressor.ClassifyTerminalDialog("#32770", "错误", [failureDialog.Text, "确定"]) == IpgTerminalDialogKind.Failure &&
+                IpgPopupSuppressor.ClassifyTerminalDialog("#32770", "信息", ["解密文件完成！", "确定"]) == IpgTerminalDialogKind.Success &&
+                IpgPopupSuppressor.ClassifyTerminalDialog("#32770", "正在处理", ["请稍等...", "取消"]) == IpgTerminalDialogKind.None &&
+                IpgDecryptMonitor.MapTerminalDialog(nativeZip, noValidDialog)?.Outcome == IpgDecryptOutcome.AlreadyDecrypted &&
+                IpgDecryptMonitor.MapTerminalDialog(customZip, failureDialog)?.Outcome == IpgDecryptOutcome.Failed &&
+                IpgDecryptMonitor.MapTerminalDialog(customZip, failureDialog)?.Detail.Contains("0x40004", StringComparison.OrdinalIgnoreCase) == true;
+
             // 4. Real Shell IContextMenu read-only inspection on a clean temp file (never mutates/decrypts)
             var realInspect = IpgShellDecryptor.InspectFile(normalFile);
             results["IpgShellReadOnlyInspect"] =
@@ -250,7 +275,7 @@ internal static class IpgSelfTest
             }
         }
 
-        var success = error.Length == 0 && results.Count == 8 && results.Values.All(value => value);
+        var success = error.Length == 0 && results.Count == 9 && results.Values.All(value => value);
         SettingsStore.WriteAtomically(Path.Combine(SettingsStore.DataDirectory, "ipg-selftest.json"),
             new { Success = success, Checks = results, ErrorCode = error, CreatedUtc = DateTime.UtcNow });
         return success ? 0 : 1;

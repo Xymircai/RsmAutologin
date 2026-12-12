@@ -196,7 +196,7 @@ internal sealed class IpgDecryptPanel : Panel
             foreach (var target in settings.Targets)
             {
                 var statusText = _monitor.GetTargetStatus(target.Id)?.StatusText
-                    ?? (target.LastScannedUtc is { } last ? $"待增量扫描（基线 {last.ToLocalTime():HH:mm}）" : "待全量扫描");
+                    ?? (target.LastScannedUtc is { } last ? $"待增量扫描（上次扫描时间：{last.ToLocalTime():HH:mm}）" : "待全量扫描");
                 var row = new DataGridViewRow { Tag = target };
                 row.CreateCells(_grid, target.Path, statusText);
                 row.Cells[0].ToolTipText = target.Path;
