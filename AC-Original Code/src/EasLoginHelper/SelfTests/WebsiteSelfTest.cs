@@ -91,6 +91,16 @@ internal static class WebsiteSelfTest
             layout.Save();
             using var form = new AccountsForm(desktop, new AccountService(desktop, new CredentialVault()), worker);
             var controls = Descendants(form).ToArray();
+            using (var help = new InformationForm(form.Layouts))
+            {
+                var helpTabs = Descendants(help).OfType<TabControl>().Single();
+                var guide = Descendants(helpTabs.TabPages[0]).OfType<RichTextBox>().Single();
+                results["EmbeddedQuickStart"] = helpTabs.TabPages[0].Text == "使用说明" &&
+                    helpTabs.TabPages[1].Text == "许可" && guide.ReadOnly && guide.WordWrap &&
+                    guide.SelectionStart == 0 && guide.Text.Contains("新增账号", StringComparison.Ordinal) &&
+                    guide.Text.Contains("网站登录教程", StringComparison.Ordinal) &&
+                    !guide.Text.Contains('`') && !guide.Text.Contains("--diagnose", StringComparison.Ordinal);
+            }
             var siteSelector = controls.OfType<WebsiteSelector>().Single();
             var ipgPanel = controls.OfType<IpgDecryptPanel>().Single();
             results["WebsitePanelInMainWindow"] = siteSelector.FindForm() == form &&
@@ -252,7 +262,7 @@ internal static class WebsiteSelfTest
             }
         }
 
-        var success = error.Length == 0 && results.Count == 29 && results.Values.All(value => value);
+        var success = error.Length == 0 && results.Count == 30 && results.Values.All(value => value);
         SettingsStore.WriteAtomically(Path.Combine(SettingsStore.DataDirectory, "website-selftest.json"),
             new { Success = success, Checks = results, ErrorCode = error, CreatedUtc = DateTime.UtcNow });
         return success ? 0 : 1;

@@ -2,7 +2,8 @@
 
 | 手头任务 | 从这里开始 |
 | --- | --- |
-| 启动程序、配置账号、加载浏览器扩展 | [A-UserGuide.md](A-UserGuide.md) |
+| 修改软件内的「使用说明」 | [简明说明](A-QuickStart.txt)，每段首行是问题，段落间留一空行 |
+| 启动程序、配置账号、加载浏览器扩展与排查问题 | [详细指南](A-UserGuide.md) |
 | 查看版本、项目组成、交付情况和进度 | [B1-Project-Files.md](B1-Project-Files.md) |
 | 排查界面卡顿、自启或浏览器连接 | [B2-DevExperience.md](B2-DevExperience.md) |
 | 修改教程、构建交付、验证和恢复 | [B3-Spec Coding.md](<B3-Spec Coding.md>) |

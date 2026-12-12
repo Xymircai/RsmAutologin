@@ -29,7 +29,7 @@
     <EmbeddedResource Include="$(RsmRepositoryRoot)/LICENSE" LogicalName="EasLoginHelper.Licenses.MPL-2.0.txt" />
     <EmbeddedResource Include="../../THIRD-PARTY-NOTICES.md" LogicalName="EasLoginHelper.Licenses.ThirdPartyNotices.txt" />
     <EmbeddedResource Include="$(RsmOcrRoot)/LICENSE-ddddocr.txt" LogicalName="EasLoginHelper.Licenses.ddddocr-MIT.txt" />
-    <EmbeddedResource Include="$(RsmRepositoryRoot)/AD-Devlog/A-UserGuide.md" LogicalName="EasLoginHelper.Help.txt" />
+    <EmbeddedResource Include="$(RsmRepositoryRoot)/AD-Devlog/A-QuickStart.txt" LogicalName="EasLoginHelper.Help.txt" />
     <EmbeddedResource Include="$(NuGetPackageRoot)microsoft.ml.onnxruntime/1.32.0/LICENSE" LogicalName="EasLoginHelper.Licenses.ONNX-Runtime.txt" />
     <EmbeddedResource Include="$(NuGetPackageRoot)microsoft.ml.onnxruntime/1.32.0/ThirdPartyNotices.txt" LogicalName="EasLoginHelper.Licenses.ONNX-ThirdPartyNotices.txt" />
     <EmbeddedResource Include="$([System.IO.Path]::GetFullPath('$(MSBuildSDKsPath)/../../../LICENSE.txt'))" LogicalName="EasLoginHelper.Licenses.DotNet.txt" />
