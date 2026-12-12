@@ -85,6 +85,10 @@ internal static class WebsiteSelfTest
             results["WorkerHandshake"] = true;
             // Navigate with an offline worker so the UI checks never load personal website accounts.
             worker.Dispose();
+            // Reproduce a narrow default column saved by an older layout.
+            var layout = UiLayoutStore.ForSettings(desktop);
+            layout.Get("accounts-compact").ColumnsDip = [51, 258, 360];
+            layout.Save();
             using var form = new AccountsForm(desktop, new AccountService(desktop, new CredentialVault()), worker);
             var controls = Descendants(form).ToArray();
             var siteSelector = controls.OfType<WebsiteSelector>().Single();
@@ -121,10 +125,12 @@ internal static class WebsiteSelfTest
             var options = controls.OfType<OptionCheckBox>().ToArray();
             var painted = new HashSet<OptionCheckBox>();
             var cleanPaint = true;
+            var singleLineHeaders = true;
             foreach (var tab in tabs.Reverse().Concat(tabs).Concat(tabs.Reverse()))
             {
                 tab.PerformClick();
                 System.Windows.Forms.Application.DoEvents();
+                singleLineHeaders &= GridSelfTest.HeadersFit(controls.OfType<DataGridView>().Single(g => g.Visible));
                 var website = tab.Text == Website.ModuleTitle;
                 var ipg = tab.Text == IpgDecrypt.ModuleTitle;
                 switched &= tab.Primary && tabs.Count(t => t.Primary) == 1 &&
@@ -136,6 +142,7 @@ internal static class WebsiteSelfTest
                 }
             }
             results["OptionBackgroundRepaint"] = cleanPaint && options.Length > 0 && painted.SetEquals(options);
+            results["SingleLineHeaders"] = singleLineHeaders;
             results["ModuleSwitching"] = switched && File.ReadAllText(path) == accountFile;
             form.SelectModule(ModuleId.Eas);
             form.CycleModule(reverse: true);
@@ -154,6 +161,19 @@ internal static class WebsiteSelfTest
                 ActionNamed("修改").Enabled && ActionNamed("删除").Enabled && !ActionNamed("设为默认").Enabled;
             grid.CurrentCell = grid.Rows[1].Cells[1];
             results["AccountSelectionActions"] = emptyActions && first && ActionNamed("设为默认").Enabled;
+            var nameColumn = grid.Columns[1];
+            var widthMenu = nameColumn.HeaderCell.ContextMenuStrip!;
+            var cell = grid.Rows[1].Cells[1];
+            var previous = cell.Value;
+            cell.Value = new string('W', 180);
+            widthMenu.Items[0].PerformClick();
+            var expanded = nameColumn.Width >= nameColumn.GetPreferredWidth(DataGridViewAutoSizeColumnMode.AllCells, false)
+                && GridSelfTest.HeadersFit(grid);
+            cell.Value = previous;
+            widthMenu.Items[1].PerformClick();
+            results["ColumnAutoFit"] = expanded && grid.CurrentCell == cell && GridSelfTest.HeadersFit(grid)
+                && grid.AutoSizeColumnsMode == DataGridViewAutoSizeColumnsMode.Fill;
+
             var ipgEnEncrypted = IpgShellDecryptor.ClassifyMenu("sample.docx", [
                 new("Decrypt file", "Decrypt file ", false, 1, false),
                 new("Encrypted File System", "", false, 0, true),
@@ -232,7 +252,7 @@ internal static class WebsiteSelfTest
             }
         }
 
-        var success = error.Length == 0 && results.Count == 27 && results.Values.All(value => value);
+        var success = error.Length == 0 && results.Count == 29 && results.Values.All(value => value);
         SettingsStore.WriteAtomically(Path.Combine(SettingsStore.DataDirectory, "website-selftest.json"),
             new { Success = success, Checks = results, ErrorCode = error, CreatedUtc = DateTime.UtcNow });
         return success ? 0 : 1;

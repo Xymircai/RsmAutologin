@@ -44,6 +44,7 @@ internal sealed class IpgDecryptPanel : Panel
         _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "State", HeaderText = "状态", FillWeight = 32, MinimumWidth = 110 });
         _grid.ColumnHeadersDefaultCellStyle.Font = new Font("Microsoft YaHei UI", 10, FontStyle.Bold);
         _grid.ColumnHeadersDefaultCellStyle.Padding = _grid.DefaultCellStyle.Padding = new Padding(10, 6, 10, 6);
+        GridColumnSizing.Attach(_grid);
         GridDesign.Decorate(_grid, Symbol.Folder, "暂无目标文件夹");
 
         var page = _page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = Padding.Empty };
@@ -537,6 +538,7 @@ internal sealed class IpgFailedFilesForm : Form
         _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "FullPath", HeaderText = "完整路径", FillWeight = 32, MinimumWidth = 140 });
         _grid.ColumnHeadersDefaultCellStyle.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
         _grid.ColumnHeadersDefaultCellStyle.Padding = _grid.DefaultCellStyle.Padding = new Padding(8, 5, 8, 5);
+        GridColumnSizing.Attach(_grid);
         UiTheme.Palette.ApplyGrid(_grid);
 
         foreach (var record in records)

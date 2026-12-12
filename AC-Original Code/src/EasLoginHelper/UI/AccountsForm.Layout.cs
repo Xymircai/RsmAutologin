@@ -78,6 +78,7 @@ public sealed partial class AccountsForm
         _grid.Columns[0].HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
         _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Label", HeaderText = "账号名称", FillWeight = 36, MinimumWidth = 80 });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "UserName", HeaderText = "用户名", FillWeight = 50, MinimumWidth = 100 });
+        GridColumnSizing.Attach(_grid, SavePartitions);
         _grid.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) EditAccount(); };
         var card = new RoundedPanel { Dock = DockStyle.Fill, Padding = new Padding(7), Margin = Padding.Empty }; card.Controls.Add(_grid);
         _split.Panel1.Controls.Add(card);

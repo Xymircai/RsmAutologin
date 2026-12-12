@@ -276,7 +276,9 @@ internal static class IpgSelfTest
             failedDialog.ShowInTaskbar = false;
             failedDialog.Show();
             System.Windows.Forms.Application.DoEvents();
-            var failedDialogOk = Descendants(failedDialog).OfType<DataGridView>().Single().Rows.Count == 1;
+            var failedGrid = Descendants(failedDialog).OfType<DataGridView>().Single();
+            var failedDialogOk = failedGrid.Rows.Count == 1;
+            results["IpgTableHeaders"] = GridSelfTest.HeadersFit(ipgGrid) && GridSelfTest.HeadersFit(failedGrid);
             results["FourTabSwitchingAndTheme"] = switched && ipgPanel.BackColor == form.BackColor && failedDialogOk;
         }
         catch (Exception failure) { error = failure.GetType().Name + ": " + failure.Message; }
@@ -289,7 +291,7 @@ internal static class IpgSelfTest
             }
         }
 
-        var success = error.Length == 0 && results.Count == 10 && results.Values.All(value => value);
+        var success = error.Length == 0 && results.Count == 11 && results.Values.All(value => value);
         SettingsStore.WriteAtomically(Path.Combine(SettingsStore.DataDirectory, "ipg-selftest.json"),
             new { Success = success, Checks = results, ErrorCode = error, CreatedUtc = DateTime.UtcNow });
         return success ? 0 : 1;

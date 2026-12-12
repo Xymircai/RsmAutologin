@@ -59,6 +59,7 @@ internal sealed class WebsitePanel : Panel
         _accounts.Columns[0].HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
         _accounts.ColumnHeadersDefaultCellStyle.Font = new Font("Microsoft YaHei UI", 10, FontStyle.Bold);
         _accounts.ColumnHeadersDefaultCellStyle.Padding = _accounts.DefaultCellStyle.Padding = new Padding(10, 6, 10, 6);
+        GridColumnSizing.Attach(_accounts);
         var card = new RoundedPanel { Dock = DockStyle.Fill, Padding = new Padding(8), Margin = Padding.Empty };
         card.Controls.Add(_accounts);
         page.Controls.Add(card, 0, 1);
