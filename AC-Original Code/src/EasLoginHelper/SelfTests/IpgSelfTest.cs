@@ -186,6 +186,8 @@ internal static class IpgSelfTest
             var easTab = tabs.Single(t => t.Text == "EAS快捷登录");
             var newEraTab = tabs.Single(t => t.Text == "新纪元快捷登录");
             var ipgTab = tabs.Single(t => t.Text == IpgDecrypt.ModuleTitle);
+            var signature = controls.OfType<Label>().Single(t => t.Text == UiTheme.Signature);
+            var notice = controls.OfType<Label>().Single(t => t.Text == "该功能旨仅供学习参考用途");
             var ipgGrid = Descendants(ipgPanel).OfType<DataGridView>().Single();
             var rowMenu = ipgGrid.ContextMenuStrip!;
             var rowMenuTexts = rowMenu.Items.Cast<ToolStripItem>().Select(i => i.Text ?? "").ToArray();
@@ -210,7 +212,7 @@ internal static class IpgSelfTest
 
             // 9 clicks within 10s must NOT unlock
             for (var i = 0; i < 9; i++) { easTab.PerformClick(); clock.Now += TimeSpan.FromMilliseconds(500); }
-            var stillHiddenAfter9 = !ipgTab.Visible && unlockedEventCount == 0;
+            var stillHiddenAfter9 = !ipgTab.Visible && !notice.Visible && unlockedEventCount == 0;
 
             // Clicking another tab resets streak, so 5 clicks after switch must NOT unlock
             newEraTab.PerformClick();
@@ -243,15 +245,27 @@ internal static class IpgSelfTest
                 stillHiddenAfterBreak && stillHiddenAfterTimeout && unlockedNow && persistedOnReopen;
 
             var switched = true;
+            var footerOk = !notice.Visible;
             foreach (var tab in tabs.Reverse().Concat(tabs))
             {
                 tab.PerformClick();
                 System.Windows.Forms.Application.DoEvents();
                 var website = tab.Text == Website.ModuleTitle;
                 var ipg = tab.Text == IpgDecrypt.ModuleTitle;
+                footerOk &= signature.Visible && notice.Visible == ipg;
                 switched &= tab.Primary && tabs.Count(t => t.Primary) == 1 &&
                     sitePanel.Visible == website && ipgPanel.Visible == ipg && split.Visible == (!website && !ipg);
             }
+            ipgTab.PerformClick();
+            foreach (var width in new[] { 960, 460, 960 })
+            {
+                form.ClientSize = new Size(width * form.DeviceDpi / 96, 600 * form.DeviceDpi / 96);
+                System.Windows.Forms.Application.DoEvents();
+                footerOk &= notice.Visible && signature.Parent == notice.Parent &&
+                    !signature.Bounds.IntersectsWith(notice.Bounds) && notice.Parent!.ClientRectangle.Contains(notice.Bounds) &&
+                    (width == 460 || notice.Left >= signature.Right);
+            }
+            results["IpgOnlyFooter"] = footerOk;
             var menu = controls.OfType<RoundedButton>().Single(b => b.AccessibleName == "外观").ContextMenuStrip!;
             foreach (var choice in menu.Items.OfType<ToolStripMenuItem>().Where(c => c.Tag is UiPalette))
                 choice.PerformClick();
@@ -275,7 +289,7 @@ internal static class IpgSelfTest
             }
         }
 
-        var success = error.Length == 0 && results.Count == 9 && results.Values.All(value => value);
+        var success = error.Length == 0 && results.Count == 10 && results.Values.All(value => value);
         SettingsStore.WriteAtomically(Path.Combine(SettingsStore.DataDirectory, "ipg-selftest.json"),
             new { Success = success, Checks = results, ErrorCode = error, CreatedUtc = DateTime.UtcNow });
         return success ? 0 : 1;

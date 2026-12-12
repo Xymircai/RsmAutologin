@@ -16,9 +16,11 @@ internal sealed class WebsitePanel : Panel
         SelectionMode = DataGridViewSelectionMode.FullRowSelect, BackgroundColor = Color.White,
         AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
     };
-    private readonly CheckBox _autoLogin = new() { Text = "填写完成后自动登录", AutoSize = true };
+    private readonly CheckBox _autoLogin = new OptionCheckBox("填写完成后自动登录");
     private readonly WrappingLabel _help = UiTheme.WrapText("");
-    private readonly WrappingLabel _status = UiTheme.WrapText("正在读取网站账号。", 9.5f);
+    private readonly WrappingLabel _status = UiTheme.Status("正在读取网站账号。");
+    private readonly TableLayoutPanel _page;
+    internal int MinimumPageHeight => UiTheme.GridPageHeight(_page, _accounts, 1);
     private readonly RoundedButton _edit, _delete, _makeDefault;
     private readonly RoundedButton _launch, _add, _tutorial;
     private bool _refreshing, _busy, _loaded;
@@ -30,7 +32,7 @@ internal sealed class WebsitePanel : Panel
     {
         _worker = worker;
         Dock = DockStyle.Fill;
-        var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Margin = Padding.Empty };
+        var page = _page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Margin = Padding.Empty };
         page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -44,38 +46,36 @@ internal sealed class WebsitePanel : Panel
         _sites.Margin = Padding.Empty;
         siteActions.Controls.Add(_sites, 0, 0);
         _launch = UiTheme.Button("打开网站", async () => await RequestAsync("open"), true);
+        _launch.Glyph = Symbol.Launch;
         _launch.Padding = new Padding(14, 7, 14, 7);
         _launch.Margin = new Padding(8, 0, 0, 0);
         siteActions.Controls.Add(_launch, 1, 0);
         page.Controls.Add(siteActions, 0, 0);
 
-        _accounts.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "默认", FillWeight = 15, MinimumWidth = 54 });
+        _accounts.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "默认", FillWeight = 15, MinimumWidth = 64 });
         _accounts.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "账号名称", FillWeight = 35, MinimumWidth = 80 });
         _accounts.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "用户名", FillWeight = 50, MinimumWidth = 100 });
-        _accounts.ColumnHeadersDefaultCellStyle.Padding = _accounts.DefaultCellStyle.Padding = new Padding(8, 4, 8, 4);
+        _accounts.Columns[0].SortMode = DataGridViewColumnSortMode.NotSortable;
+        _accounts.Columns[0].HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
+        _accounts.ColumnHeadersDefaultCellStyle.Font = new Font("Microsoft YaHei UI", 10, FontStyle.Bold);
+        _accounts.ColumnHeadersDefaultCellStyle.Padding = _accounts.DefaultCellStyle.Padding = new Padding(10, 6, 10, 6);
         var card = new RoundedPanel { Dock = DockStyle.Fill, Padding = new Padding(8), Margin = Padding.Empty };
         card.Controls.Add(_accounts);
         page.Controls.Add(card, 0, 1);
 
-        RoundedButton ActionButton(string text, Action click)
-        {
-            var button = UiTheme.Button(text, click);
-            button.Padding = new Padding(10, 7, 10, 7);
-            button.Margin = new Padding(0, 0, 8, 6);
-            return button;
-        }
-        _edit = ActionButton("修改", () => Edit(Selection));
-        _delete = ActionButton("删除", async () => await DeleteAsync());
-        _makeDefault = ActionButton("设为默认", async () =>
-        { if (Selection is { } profile) await RequestAsync("default", profile.Id); });
-        _add = ActionButton("新增账号", () => Edit(null));
-        _tutorial = ActionButton("网站登录教程", () =>
+        _edit = UiTheme.ActionButton("修改", () => Edit(Selection), Symbol.Edit);
+        _delete = UiTheme.ActionButton("删除", async () => await DeleteAsync(), Symbol.Delete);
+        _delete.Destructive = true;
+        _makeDefault = UiTheme.ActionButton("设为默认", async () =>
+        { if (Selection is { } profile) await RequestAsync("default", profile.Id); }, Symbol.Star);
+        _add = UiTheme.ActionButton("新增账号", () => Edit(null), Symbol.Add);
+        _tutorial = UiTheme.ActionButton("网站登录教程", () =>
         {
             using var tutorial = new WebsiteTutorialForm();
             tutorial.ShowDialog(FindForm());
-        });
+        }, Symbol.Book);
         _tutorial.SoftGreen = true;
-        var actions = UiTheme.DialogActions(_add, _edit, _delete, _makeDefault, _tutorial);
+        var actions = UiTheme.DialogActions(_add, _edit, _makeDefault, _delete, _tutorial);
         actions.Margin = new Padding(0, 8, 0, 0);
         page.Controls.Add(actions, 0, 2);
         _autoLogin.Margin = new Padding(0, 2, 0, 4);
@@ -83,8 +83,6 @@ internal sealed class WebsitePanel : Panel
         _help.ForeColor = UiTheme.Muted;
         _help.Margin = new Padding(0, 0, 0, 4);
         page.Controls.Add(_help, 0, 4);
-        _status.ForeColor = UiTheme.Blue;
-        _status.Margin = Padding.Empty;
         page.Controls.Add(_status, 0, 5);
         Controls.Add(page);
 
@@ -96,7 +94,13 @@ internal sealed class WebsitePanel : Panel
             await RequestAsync("get");
         };
         _accounts.SelectionChanged += (_, _) => { if (!_refreshing) RefreshActions(); };
-        _accounts.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0 && Selection is { } account) Edit(account); };
+        _accounts.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0 && _edit.Enabled) _edit.PerformClick(); };
+        _accounts.KeyDown += (_, e) =>
+        {
+            if (e.KeyData != Keys.F2 || !_edit.Enabled) return;
+            e.Handled = true;
+            _edit.PerformClick();
+        };
         _autoLogin.CheckedChanged += async (_, _) =>
         {
             if (!_refreshing && _loaded) await RequestAsync("auto", enabled: _autoLogin.Checked);
@@ -112,7 +116,7 @@ internal sealed class WebsitePanel : Panel
     internal void ApplyAppearance()
     {
         UiTheme.Palette.ApplyGrid(_accounts);
-        _status.ForeColor = UiTheme.Palette.Accent;
+        UiTheme.StyleStatus(_status);
     }
 
     internal void SetNotice(WebsiteNotice notice)
@@ -153,7 +157,8 @@ internal sealed class WebsitePanel : Panel
                     ? "邮箱支持用户名或完整的 @rccpa.com.cn 地址。自动填写需要配套扩展。"
                     : "在默认浏览器打开网站。自动填写需要配套扩展。";
             _status.Text = _notices.TryGetValue(SelectedWebsite.Key, out var notice) ? NoticeText(notice) :
-                _loaded ? "请选择默认账号并打开网站。" : "正在读取网站账号。";
+                !_loaded ? "正在读取网站账号。" : settings.DefaultAccount is null ?
+                "可先新增账号，也可直接打开网站手动登录。" : "已准备好默认账号，可打开网站。";
             RefreshActions();
         }
         finally { _refreshing = false; }
@@ -183,8 +188,8 @@ internal sealed class WebsitePanel : Panel
     private async Task DeleteAsync()
     {
         if (Selection is not { } profile ||
-            MessageBox.Show(this, "删除此站点的账号及保存的密码？", "删除账号", MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question) != DialogResult.Yes) return;
+            MessageBox.Show(this, $"从「{SelectedWebsite.Name}」删除「{profile.Label}」及其保存的密码？", "删除账号",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         await RequestAsync("delete", profile.Id);
     }
 

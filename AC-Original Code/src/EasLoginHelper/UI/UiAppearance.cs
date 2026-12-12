@@ -6,13 +6,13 @@ namespace EasLoginHelper;
 
 internal sealed record UiPalette(string Key, string Name, Color Accent, Color Background, Color Line, Color Selection)
 {
-    internal static readonly UiPalette Default = new("sand", "暖砂棕", Color.FromArgb(141, 80, 43),
-        Color.FromArgb(251, 247, 240), Color.FromArgb(230, 218, 199), Color.FromArgb(245, 228, 204));
+    internal static readonly UiPalette Default = new("sand", "暖砂棕", Color.FromArgb(155, 75, 39),
+        Color.FromArgb(249, 247, 244), Color.FromArgb(222, 216, 208), Color.FromArgb(250, 231, 215));
     internal static readonly UiPalette[] Choices = [
-        new("blue", "经典蓝", Color.FromArgb(28, 99, 202), Color.FromArgb(244, 248, 255),
-            Color.FromArgb(213, 225, 242), Color.FromArgb(219, 234, 255)),
-        new("jade", "青竹绿", Color.FromArgb(20, 106, 85), Color.FromArgb(243, 249, 245),
-            Color.FromArgb(205, 224, 214), Color.FromArgb(215, 238, 224)),
+        new("blue", "经典蓝", Color.FromArgb(37, 88, 182), Color.FromArgb(245, 248, 253),
+            Color.FromArgb(210, 220, 235), Color.FromArgb(224, 236, 255)),
+        new("jade", "青竹绿", Color.FromArgb(10, 105, 87), Color.FromArgb(244, 249, 247),
+            Color.FromArgb(205, 222, 216), Color.FromArgb(217, 241, 232)),
         Default];
 
     internal Color HoverAccent => Blend(Accent, Color.Black, .08);
@@ -26,10 +26,11 @@ internal sealed record UiPalette(string Key, string Name, Color Accent, Color Ba
     {
         grid.EnableHeadersVisualStyles = false;
         grid.BackgroundColor = grid.DefaultCellStyle.BackColor = Color.White;
-        grid.GridColor = Line;
+        grid.GridColor = Blend(Line, Color.White, .35);
         grid.DefaultCellStyle.ForeColor = grid.DefaultCellStyle.SelectionForeColor = UiTheme.Ink;
         grid.DefaultCellStyle.SelectionBackColor = Selection;
-        grid.ColumnHeadersDefaultCellStyle.BackColor = grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = Background;
+        grid.ColumnHeadersDefaultCellStyle.BackColor = grid.ColumnHeadersDefaultCellStyle.SelectionBackColor =
+            Blend(Background, Line, .18);
         grid.ColumnHeadersDefaultCellStyle.ForeColor = UiTheme.Muted;
         grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = Accent;
     }
@@ -41,9 +42,13 @@ internal sealed class ModuleTabButton : RoundedButton
     private long _started;
     private double _from, _progress;
 
-    internal ModuleTabButton(string caption, Action select)
+    internal ModuleTabButton(string caption, Symbol glyph, Action select)
     {
         Text = caption;
+        Glyph = glyph;
+        Padding = new Padding(14, 7, 14, 7);
+        Margin = new Padding(0, 0, 6, 5);
+        AccessibleRole = AccessibleRole.PageTab;
         Click += (_, _) => select();
         _animation.Tick += (_, _) =>
         {
@@ -72,9 +77,10 @@ internal sealed class ModuleTabButton : RoundedButton
     protected override (Color Fill, Color Line, Color Ink) Colors(bool hover, bool down)
     {
         var palette = UiTheme.Palette;
-        var neutral = down ? palette.Selection : hover ? palette.Background : Color.White;
-        return (UiPalette.Blend(neutral, palette.Selection, _progress),
-            UiPalette.Blend(palette.Line, palette.Accent, _progress), Primary ? palette.PressedAccent : UiTheme.Ink);
+        var neutral = down || hover ? palette.Selection : palette.Background;
+        var active = down ? palette.PressedAccent : hover ? palette.HoverAccent : palette.Accent;
+        var fill = UiPalette.Blend(neutral, active, _progress);
+        return (fill, fill, _progress >= .54 ? Color.White : hover ? palette.PressedAccent : UiTheme.Ink);
     }
 
     protected override void Dispose(bool disposing)
@@ -129,6 +135,23 @@ internal sealed class BufferedAccountGrid : DataGridView
         CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
         ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
         ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
+        GridDesign.Decorate(this, Symbol.User, "暂无账号，点击「新增账号」开始设置");
+        CellPainting += (_, e) =>
+        {
+            if (e.ColumnIndex != 0 || e.RowIndex < 0 || e.Value is not "默认" || SystemInformation.HighContrast) return;
+            e.Paint(e.ClipBounds, e.PaintParts & ~DataGridViewPaintParts.ContentForeground);
+            var d = Math.Min(e.CellBounds.Height - 4, Font.Height * .82f);
+            var x = e.CellBounds.X + (e.CellBounds.Width - d) / 2;
+            var y = e.CellBounds.Y + (e.CellBounds.Height - d) / 2;
+            var g = e.Graphics!;
+            var mode = g.SmoothingMode;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using var brush = new SolidBrush(UiTheme.Blue);
+            g.FillEllipse(brush, x, y, d, d);
+            UiSymbols.Draw(g, Symbol.Check, new RectangleF(x + .13f * d, y + .13f * d, .74f * d, .74f * d), Color.White);
+            g.SmoothingMode = mode;
+            e.Handled = true;
+        };
     }
 
     // Both stores replace the metadata snapshot after edits. Returning to an unchanged
@@ -140,7 +163,7 @@ internal sealed class BufferedAccountGrid : DataGridView
             .Select(account =>
             {
                 var row = new DataGridViewRow { Tag = account };
-                row.CreateCells(this, account.Id == settings.DefaultAccountId ? "●" : "", account.Label, account.UserName);
+                row.CreateCells(this, account.Id == settings.DefaultAccountId ? "默认" : "", account.Label, account.UserName);
                 return row;
             }).ToArray();
         Rows.Clear();
@@ -148,5 +171,38 @@ internal sealed class BufferedAccountGrid : DataGridView
         if (rows.FirstOrDefault(row => ((AccountProfile)row.Tag!).Id == selected) is { } match)
             CurrentCell = match.Cells[0];
         _displayed = settings;
+    }
+}
+
+internal static class GridDesign
+{
+    internal static void Decorate(DataGridView grid, Symbol symbol, string empty)
+    {
+        grid.AccessibleDescription = empty;
+        grid.Paint += (_, e) =>
+        {
+            if (grid.RowCount > 0) return;
+            var area = grid.ClientRectangle;
+            area.Y += grid.ColumnHeadersHeight;
+            area.Height -= grid.ColumnHeadersHeight;
+            if (area.Height < grid.Font.Height) return;
+            var icon = grid.Font.Height * 1.35f;
+            if (area.Height > icon + grid.Font.Height + 32)
+            {
+                var top = area.Y + (area.Height - grid.Font.Height - icon - 12) / 2;
+                UiSymbols.Draw(e.Graphics, symbol, new RectangleF((area.Width - icon) / 2, top, icon, icon), UiTheme.Blue);
+                area.Offset(0, (int)(icon + 12) / 2);
+            }
+            TextRenderer.DrawText(e.Graphics, empty, grid.Font, area, UiTheme.Muted,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis |
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+        };
+        grid.RowPostPaint += (_, e) =>
+        {
+            if ((e.State & DataGridViewElementStates.Selected) == 0) return;
+            using var brush = new SolidBrush(UiTheme.Blue);
+            e.Graphics.FillRectangle(brush, e.RowBounds.Left, e.RowBounds.Top, Math.Max(3, grid.DeviceDpi / 32), e.RowBounds.Height - 1);
+        };
+        grid.SizeChanged += (_, _) => { if (grid.RowCount == 0) grid.Invalidate(); };
     }
 }

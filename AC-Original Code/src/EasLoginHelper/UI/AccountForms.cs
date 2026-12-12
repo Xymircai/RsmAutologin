@@ -5,10 +5,10 @@ namespace EasLoginHelper;
 
 public sealed partial class AccountsForm : Form
 {
-    private const string EasDescription = "EasyAudit 与审计工具箱共用本模块的默认账号和设置，后台填写并识别验证码。\n无需停止鼠标键盘操作；页面被遮挡也可处理，最小化时等待恢复。";
-    private const string NewEraDescription = "在后台直接填写默认账号并登录，无需停止鼠标键盘操作。\n无需验证码；遇到异地登录提示时，最多再补填重试一次。";
-    private const string WebsiteDescription = "管理网站的默认账号，登录页会在 Windows 默认浏览器打开。";
-    private const string IpgDescription = "初始添加文件夹时将全量扫描并自动解密，此后仅对新增或修改的文件做增量扫描，避免重复扫历史文件。\n支持手动一键解密、随时停止扫描，也可勾选后台自动监控与静默解密。";
+    private const string EasDescription = "EasyAudit 与审计工具箱共用默认账号。登录页打开后，助手会在后台填写账号和密码。";
+    private const string NewEraDescription = "新纪元无需验证码。可从 EAS 复制账号，之后分别管理。遇到异地登录提示时最多重试一次。";
+    private const string WebsiteDescription = "选择站点后管理对应的账号。点击「打开网站」将在默认浏览器中打开登录页。";
+    private const string IpgDescription = "添加文件夹后立即全量扫描并自动解密。后续仅处理新增或修改的文件，可随时停止扫描。";
     private const int IpgUnlockClickCount = 10;
     private static readonly TimeSpan IpgUnlockWindow = TimeSpan.FromSeconds(10);
     private enum MainView { Eas, NewEra, Website, IpgDecrypt }
@@ -28,10 +28,10 @@ public sealed partial class AccountsForm : Form
         SelectionMode = DataGridViewSelectionMode.FullRowSelect, BackgroundColor = Color.White,
         AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
     };
-    private readonly Label _status = UiTheme.WrapText("正在等待登录页。", 9.5f);
+    private readonly Label _status = UiTheme.Status("正在等待登录页。");
     private readonly Label _description = UiTheme.WrapText("");
-    private readonly CheckBox _autoLogin = new() { Text = "填写完成后自动登录", AutoSize = true, ForeColor = UiTheme.Ink };
-    private readonly CheckBox _ocr = new() { Text = "本地识别验证码", AutoSize = true, ForeColor = UiTheme.Ink };
+    private readonly CheckBox _autoLogin = new OptionCheckBox("填写完成后自动登录");
+    private readonly CheckBox _ocr = new OptionCheckBox("本地识别验证码");
     private ModuleTabButton _easTab = null!, _newEraTab = null!, _websiteTab = null!, _ipgTab = null!;
     private RoundedButton _startup = null!;
     private readonly LinkLabel _copy = new() { Text = "从 EAS 复制账号", AutoSize = true, TabStop = true };
@@ -71,6 +71,31 @@ public sealed partial class AccountsForm : Form
         RefreshAccounts();
     }
     public void SelectModule(ModuleId module) => SwitchView(module == ModuleId.Eas ? MainView.Eas : MainView.NewEra);
+    private void ShowHelpPage()
+    {
+        using var help = new InformationForm(_layouts);
+        help.ShowDialog(this);
+    }
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.F1) { ShowHelpPage(); return true; }
+        if (keyData != (Keys.Control | Keys.Tab) && keyData != (Keys.Control | Keys.Shift | Keys.Tab))
+            return base.ProcessCmdKey(ref msg, keyData);
+
+        CycleModule(keyData.HasFlag(Keys.Shift));
+        return true;
+    }
+    internal void CycleModule(bool reverse)
+    {
+        // Switching back to EAS from the keyboard must not count towards the click gesture.
+        var tabs = new[] { _easTab, _newEraTab, _websiteTab, _ipgTab }.Where(t => t.Visible).ToArray();
+        if (tabs.Length == 0) return;
+        var index = Array.FindIndex(tabs, t => t.Primary);
+        var next = tabs[(index + (reverse ? -1 : 1) + tabs.Length) % tabs.Length];
+        if (next == _easTab) SelectModule(ModuleId.Eas);
+        else next.PerformClick();
+        next.Focus();
+    }
     internal void SelectWebsites()
     {
         SwitchView(MainView.Website);
@@ -119,6 +144,7 @@ public sealed partial class AccountsForm : Form
     internal void ShowWebsiteNotice(WebsiteNotice notice) => _websitePanel.SetNotice(notice);
     private void SwitchView(MainView target)
     {
+        if (target != MainView.Eas) ResetIpgUnlockStreak();
         if (_view == target) return;
 
         var suspended = _viewport.SuspendPainting();
@@ -150,6 +176,7 @@ public sealed partial class AccountsForm : Form
             _split.Visible = target is MainView.Eas or MainView.NewEra;
             _websitePanel.Visible = target == MainView.Website;
             _ipgPanel.Visible = target == MainView.IpgDecrypt;
+            _ipgNotice.Visible = target == MainView.IpgDecrypt;
             UpdateTabs(LayoutState.AnimateTabs);
         }
         finally
@@ -181,9 +208,19 @@ public sealed partial class AccountsForm : Form
             _autoLogin.Checked = Current.AutoLoginEnabled; _ocr.Checked = Current.OcrEnabled;
             _ocr.Visible = SelectedModule == ModuleId.Eas; _copy.Visible = SelectedModule == ModuleId.NewEra;
             _description.Text = SelectedModule == ModuleId.Eas ? EasDescription : NewEraDescription;
-            _status.Text = _statuses.GetValueOrDefault(SelectedModule, Current.DefaultAccount is null ? "请先保存本模块账号并设置默认账号。" : "正在等待登录页。两个模块同时在托盘监听。");
+            _status.Text = _statuses.GetValueOrDefault(SelectedModule, Current.DefaultAccount is null ? "首次保存的账号将自动设为默认账号。" : "正在等待登录页。登录窗口最小化时，助手会等待窗口恢复。");
+            RefreshActions();
         }
         finally { _refreshing = false; }
+    }
+    private void RefreshActions()
+    {
+        var selected = Selected;
+        _edit.Enabled = _delete.Enabled = selected is not null;
+        _makeDefault.Enabled = selected is not null && selected.Id != Current.DefaultAccountId;
+        _fill.Enabled = selected is not null || Current.DefaultAccount is not null;
+        _fill.Primary = _fill.Enabled;
+        _add.Primary = !_fill.Enabled;
     }
     private async Task RefreshStartupButtonAsync()
     {
@@ -213,7 +250,7 @@ public sealed partial class AccountsForm : Form
             StartupState.Disabled => "开机自启：关",
             _ => "开机自启：未知"
         };
-        _startup.Primary = state == StartupState.Enabled;
+        _startup.SoftGreen = state == StartupState.Enabled;
     }
     private void ChangePreferences(Action<ModuleSettings> action)
     {
@@ -229,7 +266,8 @@ public sealed partial class AccountsForm : Form
     }
     private void DeleteAccount()
     {
-        if (Selected is not { } selected || MessageBox.Show(this, "删除本模块的此账号及保存的密码？", "删除账号", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        if (Selected is not { } selected || MessageBox.Show(this, $"删除「{selected.Label}」及其保存的密码？", "删除账号",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         Try(() => { Accounts.Delete(selected.Id); RefreshAccounts(); ModuleAccountsChanged?.Invoke(SelectedModule); });
     }
     private void SetDefault()
@@ -272,9 +310,13 @@ public sealed class AccountEditForm : Form
         _password.UseSystemPasswordChar = account is null;
         UiTheme.ConfigureWindow(this, new Size(480, 460), new Size(300, 260), true);
         var page = UiTheme.DialogPage(this);
+        _label.PlaceholderText = "为账号取一个便于辨认的名称";
+        _user.PlaceholderText = "输入登录用户名";
+        _password.PlaceholderText = account is null ? "输入登录密码" : "留空保留原密码";
         foreach (var pair in new[] { ("账号名称", _label), ("用户名", _user), ("密码", _password) })
         {
-            page.Controls.Add(UiTheme.WrapText(pair.Item1));
+            pair.Item2.AccessibleName = pair.Item1;
+            page.Controls.Add(UiTheme.WrapText(pair.Item1, 9.5f, true));
             page.Controls.Add(UiTheme.AccountField(pair.Item2));
         }
         var note = UiTheme.WrapText(account is null ? "密码仅保存在本机当前 Windows 用户的凭据库。" : "密码留空则保留已保存的密码。", 9);
@@ -312,6 +354,7 @@ public sealed class AccountEditForm : Form
             { if (!IsDisposed) MessageBox.Show(this, e.Message, "账号未保存", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             finally { saving = false; }
         }, true);
+        save.Glyph = Symbol.Check;
         var cancel = UiTheme.Button("取消", () => { DialogResult = DialogResult.Cancel; Close(); }); cancel.DialogResult = DialogResult.Cancel;
         page.Controls.Add(UiTheme.DialogActions(save, cancel)); AcceptButton = save; CancelButton = cancel;
         (layouts ?? new UiLayoutStore()).Attach(this, "account-editor");

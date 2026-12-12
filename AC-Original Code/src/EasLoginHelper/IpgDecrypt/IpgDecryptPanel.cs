@@ -10,10 +10,12 @@ internal sealed class IpgDecryptPanel : Panel
     private readonly IpgDecryptMonitor _monitor;
     private readonly BufferedIpgGrid _grid;
     private readonly RoundedButton _addFolder, _remove, _refresh, _decryptSelected, _decryptAll, _stop;
-    private readonly CheckBox _includeSub = new() { Text = "包含子文件夹", AutoSize = true };
-    private readonly CheckBox _autoDecrypt = new() { Text = "后台自动监控并解密", AutoSize = true };
-    private readonly CheckBox _silentDecrypt = new() { Text = "静默解密（无提示弹窗）", AutoSize = true };
-    private readonly WrappingLabel _status = UiTheme.WrapText("正在准备 IPG 快捷解密...", 9.5f);
+    private readonly CheckBox _includeSub = new OptionCheckBox("包含子文件夹");
+    private readonly CheckBox _autoDecrypt = new OptionCheckBox("后台自动监控并解密");
+    private readonly CheckBox _silentDecrypt = new OptionCheckBox("静默解密（无提示弹窗）");
+    private readonly WrappingLabel _status = UiTheme.Status("正在准备 IPG 快捷解密…");
+    private readonly TableLayoutPanel _page;
+    internal int MinimumPageHeight => UiTheme.GridPageHeight(_page, _grid, 0);
     private readonly ContextMenuStrip _rowMenu = new();
     private readonly ToolStripMenuItem _viewFailedItem;
     private readonly List<FlowLayoutPanel> _flows = [];
@@ -41,9 +43,10 @@ internal sealed class IpgDecryptPanel : Panel
         _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Path", HeaderText = "目标文件夹", FillWeight = 68, MinimumWidth = 220 });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "State", HeaderText = "状态", FillWeight = 32, MinimumWidth = 110 });
         _grid.ColumnHeadersDefaultCellStyle.Font = new Font("Microsoft YaHei UI", 10, FontStyle.Bold);
-        _grid.ColumnHeadersDefaultCellStyle.Padding = _grid.DefaultCellStyle.Padding = new Padding(8, 5, 8, 5);
+        _grid.ColumnHeadersDefaultCellStyle.Padding = _grid.DefaultCellStyle.Padding = new Padding(10, 6, 10, 6);
+        GridDesign.Decorate(_grid, Symbol.Folder, "暂无目标文件夹");
 
-        var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = Padding.Empty };
+        var page = _page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = Padding.Empty };
         page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -54,20 +57,13 @@ internal sealed class IpgDecryptPanel : Panel
         card.Controls.Add(_grid);
         page.Controls.Add(card, 0, 0);
 
-        RoundedButton ActionButton(string text, Action click, bool primary = false)
-        {
-            var button = UiTheme.Button(text, click, primary);
-            button.Padding = new Padding(10, 7, 10, 7);
-            button.Margin = new Padding(0, 0, 8, 6);
-            return button;
-        }
-
-        _addFolder = ActionButton("添加文件夹", AddFolder);
-        _remove = ActionButton("移除文件夹", RemoveSelected);
-        _refresh = ActionButton("刷新状态", () => _ = _monitor.RefreshStatusesAsync());
-        _decryptSelected = ActionButton("解密选中", () => _ = DecryptSelectedAsync());
-        _decryptAll = ActionButton("全部解密", () => _ = _monitor.DecryptTargetsAsync(), primary: true);
-        _stop = ActionButton("停止扫描", CancelCurrent);
+        _addFolder = UiTheme.ActionButton("添加文件夹", AddFolder, Symbol.Add);
+        _remove = UiTheme.ActionButton("移除文件夹", RemoveSelected, Symbol.Delete);
+        _remove.Destructive = true;
+        _refresh = UiTheme.ActionButton("刷新状态", () => _ = _monitor.RefreshStatusesAsync(), Symbol.Refresh);
+        _decryptSelected = UiTheme.ActionButton("解密选中", () => _ = DecryptSelectedAsync());
+        _decryptAll = UiTheme.ActionButton("全部解密", () => _ = _monitor.DecryptTargetsAsync(), primary: true);
+        _stop = UiTheme.ActionButton("停止扫描", CancelCurrent, Symbol.Stop);
 
         var actionFlow = CreateFlow(new Padding(0, 10, 0, 0), _addFolder, _remove, _refresh, _decryptSelected, _decryptAll, _stop);
         page.Controls.Add(actionFlow, 0, 1);
@@ -78,7 +74,6 @@ internal sealed class IpgDecryptPanel : Panel
         var optionFlow = CreateFlow(new Padding(0, 2, 0, 2), _includeSub, _autoDecrypt, _silentDecrypt);
         page.Controls.Add(optionFlow, 0, 2);
 
-        _status.Margin = new Padding(0, 2, 0, 0);
         page.Controls.Add(_status, 0, 3);
         Controls.Add(page);
 
@@ -148,7 +143,7 @@ internal sealed class IpgDecryptPanel : Panel
         var palette = UiTheme.Palette;
         BackColor = palette.Background;
         UiTheme.Palette.ApplyGrid(_grid);
-        _status.ForeColor = palette.Accent;
+        UiTheme.StyleStatus(_status);
         _includeSub.ForeColor = _autoDecrypt.ForeColor = _silentDecrypt.ForeColor = UiTheme.Ink;
         Invalidate(true);
     }

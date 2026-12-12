@@ -106,9 +106,21 @@ internal static class WebsiteSelfTest
             var easTab = tabs.Single(t => t.Text == "EAS快捷登录");
             var ipgTab = tabs.Single(t => t.Text == IpgDecrypt.ModuleTitle);
             var switched = tabs.Length == 4 && !ipgTab.Visible;
+            var actions = Descendants(split).OfType<RoundedButton>().ToArray();
+            RoundedButton ActionNamed(string name) => actions.Single(b => b.Text == name);
+            var emptyActions = ActionNamed("新增账号").Primary && !ActionNamed("立即填充").Enabled &&
+                !ActionNamed("修改").Enabled && !ActionNamed("删除").Enabled && !ActionNamed("设为默认").Enabled;
+            form.CycleModule(reverse: true);
+            var cycled = sitePanel.Visible && !ipgTab.Visible;
+            form.CycleModule(reverse: false);
+            cycled &= easTab.Primary && !ipgTab.Visible;
             for (var i = 0; i < 10; i++) easTab.PerformClick();
             System.Windows.Forms.Application.DoEvents();
             switched &= ipgTab.Visible;
+            using var paintProbe = new OptionPaintProbe();
+            var options = controls.OfType<OptionCheckBox>().ToArray();
+            var painted = new HashSet<OptionCheckBox>();
+            var cleanPaint = true;
             foreach (var tab in tabs.Reverse().Concat(tabs).Concat(tabs.Reverse()))
             {
                 tab.PerformClick();
@@ -117,9 +129,31 @@ internal static class WebsiteSelfTest
                 var ipg = tab.Text == IpgDecrypt.ModuleTitle;
                 switched &= tab.Primary && tabs.Count(t => t.Primary) == 1 &&
                     sitePanel.Visible == website && ipgPanel.Visible == ipg && split.Visible == (!website && !ipg);
+                foreach (var option in options.Where(c => c.Visible))
+                {
+                    painted.Add(option);
+                    cleanPaint &= paintProbe.ReplacesOldFrame(option);
+                }
             }
+            results["OptionBackgroundRepaint"] = cleanPaint && options.Length > 0 && painted.SetEquals(options);
             results["ModuleSwitching"] = switched && File.ReadAllText(path) == accountFile;
-
+            form.SelectModule(ModuleId.Eas);
+            form.CycleModule(reverse: true);
+            results["VisibleTabNavigation"] = cycled && ipgTab.Primary && ipgPanel.Visible;
+            form.SelectModule(ModuleId.Eas);
+            desktop.Update(settings =>
+            {
+                settings.Eas.Accounts.Add(new AccountProfile(id, "默认示例", "sample"));
+                settings.Eas.Accounts.Add(new AccountProfile(Guid.NewGuid(), "另一示例", "another"));
+                settings.Eas.DefaultAccountId = id;
+            });
+            form.RefreshAccounts();
+            var grid = Descendants(split).OfType<BufferedAccountGrid>().Single();
+            grid.CurrentCell = grid.Rows[0].Cells[1];
+            var first = ActionNamed("立即填充").Enabled && ActionNamed("立即填充").Primary &&
+                ActionNamed("修改").Enabled && ActionNamed("删除").Enabled && !ActionNamed("设为默认").Enabled;
+            grid.CurrentCell = grid.Rows[1].Cells[1];
+            results["AccountSelectionActions"] = emptyActions && first && ActionNamed("设为默认").Enabled;
             var ipgEnEncrypted = IpgShellDecryptor.ClassifyMenu("sample.docx", [
                 new("Decrypt file", "Decrypt file ", false, 1, false),
                 new("Encrypted File System", "", false, 0, true),
@@ -198,7 +232,7 @@ internal static class WebsiteSelfTest
             }
         }
 
-        var success = error.Length == 0 && results.Count == 24 && results.Values.All(value => value);
+        var success = error.Length == 0 && results.Count == 27 && results.Values.All(value => value);
         SettingsStore.WriteAtomically(Path.Combine(SettingsStore.DataDirectory, "website-selftest.json"),
             new { Success = success, Checks = results, ErrorCode = error, CreatedUtc = DateTime.UtcNow });
         return success ? 0 : 1;
@@ -227,6 +261,26 @@ internal static class WebsiteSelfTest
     private static bool Ok(JsonElement response) => response.GetProperty("ok").GetBoolean();
     private static IEnumerable<Control> Descendants(Control root) =>
         root.Controls.Cast<Control>().SelectMany(child => Descendants(child).Prepend(child));
+
+    private sealed class OptionPaintProbe : Control
+    {
+        internal bool ReplacesOldFrame(OptionCheckBox option)
+        {
+            // Simulate a reused opaque buffer. A normal DrawToBitmap starts clean and misses stale text.
+            using var frame = new Bitmap(option.Width, option.Height);
+            var marker = Color.FromArgb(249, 1, 247);
+            using (var graphics = Graphics.FromImage(frame))
+            {
+                graphics.Clear(marker);
+                using var args = new PaintEventArgs(graphics, option.ClientRectangle);
+                InvokePaint(option, args);
+            }
+            for (var y = 0; y < frame.Height; y++)
+                for (var x = 0; x < frame.Width; x++)
+                    if (frame.GetPixel(x, y).ToArgb() == marker.ToArgb()) return false;
+            return true;
+        }
+    }
 
     private sealed class TestClock : TimeProvider
     {

@@ -28,7 +28,7 @@ internal sealed class WebsiteTutorialForm : Form
         page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var title = UiTheme.WrapText(TutorialContent.MainTitle, 16, true);
-        title.ForeColor = UiTheme.Blue;
+        title.ForeColor = UiTheme.Ink;
         page.Controls.Add(title, 0, 0);
 
         var tabs = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, Margin = new Padding(0, 12, 0, 8) };
@@ -51,7 +51,8 @@ internal sealed class WebsiteTutorialForm : Form
         _next = UiTheme.Button(TutorialContent.NextText, () => ShowStep(_index + 1), true);
         var close = UiTheme.Button(TutorialContent.CloseText, Close);
         _counter.ForeColor = UiTheme.Muted;
-        _counter.Margin = new Padding(8, 14, 16, 0);
+        _counter.Anchor = AnchorStyles.Left;
+        _counter.Margin = new Padding(8, 0, 16, 8);
         var footer = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, Margin = Padding.Empty };
         footer.Controls.AddRange([_previous, _next, _counter, close]);
         page.Controls.Add(footer, 0, 4);
