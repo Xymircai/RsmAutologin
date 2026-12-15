@@ -6,7 +6,7 @@ $ProgressPreference = 'SilentlyContinue'
 Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')
 $sourceRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $sourceRoot '..'))
-$artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repositoryRoot '..\_RsmAutologin-build'))
+$artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repositoryRoot 'AE-Temporary Space\build'))
 $projectFile = Join-Path $sourceRoot 'src\EasLoginHelper\EasLoginHelper.csproj'
 $project = [xml](Get-Content -LiteralPath $projectFile -Raw -Encoding UTF8)
 $version = [string]$project.Project.PropertyGroup.Version

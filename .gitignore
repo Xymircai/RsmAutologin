@@ -5,7 +5,8 @@ artifacts/
 /AA-Program/EasLoginHelper.exe
 /AA-Program/BrowserExtension/
 /AA-Program/*.zip
-/AD-Devlog/.local/
+/AE-Temporary Space/*
+!/AE-Temporary Space/README.md
 .ai-memory/
 .workbuddy/
 _plan.md
@@ -18,6 +19,8 @@ VALIDATION.md
 **/diagnostics*.json
 **/last-fill*.json
 **/capture-selftest.json
+python-install_*.log
+*-副本*
 *.user
 *.bak
 *.tmp
