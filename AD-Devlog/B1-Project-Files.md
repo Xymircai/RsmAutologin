@@ -10,13 +10,14 @@
 | `AB-Graphic/Branding` 与 `AB-Graphic/Tutorial` | 应用图标与内嵌教程图片 |
 | `AC-Original Code/src` | WinForms 项目与扩展源码 |
 | `AC-Original Code/scripts` 与 `AC-Original Code/resources/ocr` | 构建、资源生成、扩展测试和内嵌 OCR 数据 |
-| `AD-Devlog` | 用户指南、开发交接、进度和经验 |
+| `AD-Devlog` | 使用说明、开发交接、项目档案、开发经验、维护规范与代码索引 |
+| `AE-Temporary Space` | 统一临时工作区（`build/` 构建暂存与校验、`scr/` 临时脚本与预览；版本稳定后可随时清空） |
 
 ## 初版与版本记录
 
 | 版本 | 状态 | 功能与证据 |
 | --- | --- | --- |
-| v0.5.6 | 本地维护 | 12 月 10 日更新 IPG 结果判断与失败重试。12 月 12 日统一窗口与交互，增加 IPG 专属页脚。最新交付校验见本页 2026-12-12 记录 |
+| v0.5.6 | Windows x64 发行 | 统一主窗口交互与快捷键、表头单行与自适应列宽、修复复选框文字残影、全新问答式内置说明、修改账号显示已保存密码、修复 IPG 增量扫描与解密稳定性、规范目录结构与 `AE-Temporary Space`。交付范围与校验信息见 [GitHub Release](https://github.com/Xymircai/RsmAutologin/releases/tag/v0.5.6) |
 | v0.5.5 | Windows x64 发行 | 默认暖砂棕、配色切换、页签过渡开关及可自定义的图文教程。交付范围与校验信息见 [GitHub Release](https://github.com/Xymircai/RsmAutologin/releases/tag/v0.5.5) |
 | v0.5.4 暖砂棕 | 本地维护初版 | 三个模块及页签过渡、默认暖砂棕、开机自启路径同步、网站连接登记、可编译的图文教程。初版网站与界面自检 21 项通过 |
 | v0.5.4 目录整理 | 维护结构 | 源码按功能分组，图像合并为一套，文档集中维护。重建先验证临时产物，再写入交付目录 |
@@ -154,3 +155,39 @@
 - 两份 EXE 的四项自检均返回 0。网站和界面 30 项、IPG 11 项通过，包括 `SingleLineHeaders`、`ColumnAutoFit` 与 `IpgTableHeaders`。环境自检为 `SelfTest.Ready`，后台捕获成功。扩展离线测试 7 项通过。
 - 原目录的助手仍在运行，Windows 拒绝以写入方式打开旧 EXE。本次交付位于同级构建目录 `grid-release-20261212/自动登录/AA-Program`，原目录保留上次交付。退出托盘后使用原目录的 `重新构建.bat` 更新并复核。
 - EXE SHA-256 `f1618f6516c337aeaa337a054f23bd1daf5f20190dde81b76fc2c0daa2529bd7`
+
+## 2026-12-15 v0.5.6 修复 IPG 加密文件解密不稳定与增量扫描后无法解密的问题
+
+保留文件版本 `0.5.6.0`，聚焦修复 IPG 解密链路、增量水位推进与并发控制中的多处根因：
+
+- **消除工作进程线程与钩子泄漏**：`IpgWorker` 处理 `decrypt` 时不再分配未释放的 `IpgSilentDecryptScope(false)`，避免每解密一个文件就泄漏高优先级 STA 线程、全局 WinEvent 钩子与 40ms 轮询定时器导致 RPC 卡顿或超时；同时补全 STA 工作线程的 Win32 消息泵，并放宽工作进程冷启动超时、避免非幂等解密请求误重发。
+- **打通 COM 与 Explorer 代理回退链**：修复直连 `TSafeDocContext` 抛异常、返回错误 HRESULT、仅展开根节点无子项、或 `InvokeCommand` 返回 `S_OK` 但未生效时未回退到完整 Shell / Explorer 代理的问题；扩展菜单标签归一化支持 `(&D)` / `...` 等快捷键后缀，并补充 `IContextMenu3.HandleMenuMsg2`。
+- **修复 Explorer 经典动词回退与延迟确认**：将注册表内全部 IP-Guard 锁图标叠加处理器纳入动态发现；调整 `CanonicalDecryptVerbs` 顺序（优先 `"Decrypt file "` / `"Decrypt file"`）并逐项验证文件快照与弹窗后再停止，修复 `InvokeVerbEx("解密文件")` 静默无操作即提前退出的缺陷；延长无锁图标时的校验窗口，增加文件尾字节快照比对，并在 `ConfirmUnconfirmedAsync` 中支持 `ExplorerProxyReady` 解除锁图标/文件变更确认及一次 Explorer 代理兜底重试。
+- **修复原生容器防护误判加密 `.xlsx`/`.zip`/`.7z`**：当 IP-Guard 菜单本身已表明文件加密（如「快速加密」置灰或「申请解密」/「查看文档属性」启用）或锁图标处理器不可用且无显式未加密信号时，不再把文件降级为未加密。
+- **修复增量水位误推进与并发竞争**：通过串行门控避免手动扫描/解密与后台 `FileSystemWatcher` 并发开启双静默作用域或互相覆盖状态；后台单文件自动解密不再推进整个文件夹的 `LastScannedUtc`；存在检查失败、菜单未响应、冷却跳过或缺失文件时不再推进水位并纳入重试；放大 `FileSystemWatcher` 缓冲区（64KB）、监听 `Error` 触发增量恢复、跳过 `$baksd`/`$LBak` 备份目录、支持粘贴/移入子目录枚举以及写入占用文件延迟重试；修复映射网络盘重试过滤与冷却时间误判；弹窗抑制器清理已销毁句柄并等待关闭完成后再继续下一文件。
+
+| 验证 | 结果 |
+| --- | --- |
+| 构建与交付校验 | .NET SDK `10.0.404` 独立 `Build.ps1` 与正式 `Rebuild.ps1` 重建的 EXE 哈希逐字节一致；`AA-Program` 四项结构齐全，与同级 `_RsmAutologin-build\current` 校验值一致，浏览器扩展 5 个文件与源码逐一匹配 |
+| IPG 模块自检 | 正式交付版 `--ipg-selftest` 退出码 0，`ipg-selftest.json` 中 12 项检查全部通过（新增 `IpgContainerAndWatermarkGuards`，扩展 `IpgMenuClassification` 与 `IpgTerminalResultMapping`） |
+| 网站与界面 | 正式交付版 `--website-selftest` 退出码 0，30 项通过；浏览器扩展离线测试 7 项通过 |
+| OCR、捕获与诊断 | 正式交付版 `--selftest` 返回 `SelfTest.Ready`，`--capture-selftest` 返回 `Captured=true`，`--ipg-diagnose` 退出码 0（新增叠加图标 CLSID 与可用性诊断字段） |
+| 真实 IP-Guard 实机复核 | 在本机（IP-Guard `sdcontext64.dll` `4, 87, 2224, 0`）使用正式重建版对桌面测试目录中 3 份真实加密 `.docx`（`%TSD-Hea` 头、`53248` 字节、`Overlay=Locked`）完成实测：Explorer 代理回退解密 1 份成功、`IpgDecryptMonitor` 静默批量解密其余 2 份成功（3 份均还原为 `47565` 字节明文 `PK\x03\x04`、`Overlay=NotLocked`、`State=NotEncrypted`），`ipg-silent-trace.log` 证实「正在处理」与「解密文件完成！」弹窗均在 `wasVis=False` 下被零像素拦截并静默关闭（`peak=0.000`），随后增量扫描准确跳过全部 3 份历史文件；本机交付版 `--ipg-selftest` 12/12 通过、`--ipg-diagnose` 退出码 0 |
+
+- EXE SHA-256（无 Git 环境初建） `f7049cfefb6ab21525a07f14f12c684ef01f2ce2e84329c0554545f4ba74da49`
+- EXE SHA-256（本机 `Rebuild.ps1` 正式交付，含 Git 基点 `f50f31e`） `a2ab4bd275ea6d685c78e3a214f9deefdd928d8e107b37a0c616c9625d224392`
+
+## 2026-12-15 目录清理、临时空间统一与强制维护规范落地
+
+按新目录治理规范完成项目根与源码树清理，并将强制目录白名单与文件归位规则写入 [AGENTS.md](../AGENTS.md) 与 [维护规范](<B3-Spec Coding.md>)：
+
+- **冗余文件清理**：删除根目录 7 份无关 Python 安装日志（`python-install_000~006_*_JustForMe.log`，约 6.42 MB）、删除源码内残留编译目录 `AC-Original Code/src/EasLoginHelper/{bin,obj}` 及 `.vscode/`；将 `AD-Devlog/.local/workbuddy/memory/` 下 3 份独有历史记忆文件合并至 `.workbuddy/memory/` 后删除 `AD-Devlog/.local/`。
+- **目录归位与临时空间统一**：保留 `AD-Devlog/` 集中维护全部 7 份正式文档；新增 `AE-Temporary Space/`（含 `build/`、`scr/` 与受跟踪 `README.md`），迁移原项目同级 `..\_RsmAutologin-build\current` 并删除旧同级构建目录；同步更新 `Build.ps1`、`自定义内容.py`、`New-AppIcon.ps1`、`.gitignore` 及全量文档链接。
+
+| 验证 | 结果 |
+| --- | --- |
+| 正式重建与校验 | `Rebuild.ps1` 退出码 0，产物与校验写入 `AE-Temporary Space/build/current`；`自定义内容.py --verify` 退出码 0，EXE SHA-256 与迁移前逐字节一致；`AA-Program` 四项完整，原同级 `_RsmAutologin-build` 与 `src/EasLoginHelper/{bin,obj}` 均未再生成 |
+| 内置文档与全部自检 | `--ipg-selftest` 退出码 0（12/12 通过）；`--website-selftest` 退出码 0（30/30 通过，含 `EmbeddedQuickStart=true`）；`--selftest` 退出码 0（`SelfTest.Ready`）；`--capture-selftest` 退出码 0（`Captured=true`）；`--ipg-diagnose` 退出码 0；Node.js 扩展测试 7/7 通过 |
+| 目录与 Git 净度 | 根目录严格仅含白名单元文件/协作目录与 5 个顶层业务目录（`AA-Program` ～ `AE-Temporary Space`）；仓库内无旧路径残留引用；`git status --short -uall` 确认 `AE-Temporary Space/build` 与 `scr` 已被忽略、仅留受跟踪的 `AE-Temporary Space/README.md` |
+
+- EXE SHA-256 `a2ab4bd275ea6d685c78e3a214f9deefdd928d8e107b37a0c616c9625d224392`

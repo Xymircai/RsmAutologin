@@ -2,7 +2,7 @@
 
 在 Windows 上为 EasyAudit、审计工具箱、新纪元和容诚网站填写登录信息。使用桌面软件时只需 `EasLoginHelper.exe`，网站自动填写还需安装配套的 Edge 或 Chrome 扩展。
 
-支持 Windows 10（内部版本 19041）及以上的 x64 系统。本文介绍 **`main` 分支的桌面助手 v0.5.6**。如需下载已发布的版本，请查看 [GitHub 最新发行版](https://github.com/Xymircai/RsmAutologin/releases/latest)。
+当前版本为 **v0.5.6**，支持 Windows 10（内部版本 19041）及以上的 x64 系统。可直接前往 [GitHub 最新发行版](https://github.com/Xymircai/RsmAutologin/releases/latest) 下载。
 
 ## 第一次使用
 
@@ -30,7 +30,7 @@
 
 1. 在 Windows x64 上准备 Python 3.8 或更高版本和 PowerShell。首次构建会下载并校验项目指定的 .NET SDK。
 2. 如果助手正在运行，先从右下角托盘退出，再双击 `AA-Program/重新构建.bat`。
-3. 构建完成后，在 `AA-Program` 中运行 `EasLoginHelper.exe`。同目录的 `BrowserExtension` 可用于网站自动填写。
+3. 构建完成后，在 `AA-Program` 中运行 `EasLoginHelper.exe`。同目录的 `BrowserExtension` 可用于网站自动填写。构建暂存与校验记录统一写入 `AE-Temporary Space/build`，版本稳定后可随时清空。
 
 网站教程的图片和文字可通过本地配方调整。构建命令与验证步骤见[维护规范](<AD-Devlog/B3-Spec Coding.md>)，历次构建记录见[项目档案](AD-Devlog/B1-Project-Files.md)。
 
@@ -41,6 +41,7 @@
 | [AA-Program](AA-Program/) | 重建入口与教程配方，构建后生成 EXE 和浏览器扩展 |
 | [AB-Graphic](AB-Graphic/) | 应用图标与网站教程图片 |
 | [AC-Original Code](<AC-Original Code/>) | WinForms 和扩展源码、构建脚本与 OCR 数据 |
-| [AD-Devlog](AD-Devlog/B0-Entry.md) | 使用说明、项目进度、开发经验与代码索引 |
+| [AD-Devlog](AD-Devlog/B0-Entry.md) | 详细使用说明、开发交接、项目档案、开发经验、维护规范与代码索引 |
+| [AE-Temporary Space](<AE-Temporary Space/README.md>) | 统一临时工作区，存放 `build/` 构建暂存与 `scr/` 临时脚本/预览文件（版本稳定后可随时清空） |
 
 源码采用 [MPL 2.0](LICENSE)。第三方模型与运行库遵循各自的许可，详见 [第三方说明](<AC-Original Code/THIRD-PARTY-NOTICES.md>)。
