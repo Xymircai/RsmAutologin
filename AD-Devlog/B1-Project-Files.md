@@ -191,3 +191,19 @@
 | 目录与 Git 净度 | 根目录严格仅含白名单元文件/协作目录与 5 个顶层业务目录（`AA-Program` ～ `AE-Temporary Space`）；仓库内无旧路径残留引用；`git status --short -uall` 确认 `AE-Temporary Space/build` 与 `scr` 已被忽略、仅留受跟踪的 `AE-Temporary Space/README.md` |
 
 - EXE SHA-256 `a2ab4bd275ea6d685c78e3a214f9deefdd928d8e107b37a0c616c9625d224392`
+
+## 2026-12-15 v0.5.6 发行验证
+
+使用 .NET SDK `10.0.404` 从干净的 `6121873` 提交构建 Windows x64 发行包（`SourceWorkingTreeClean: true`）。
+
+| 验证 | 结果 |
+| --- | --- |
+| 重建与校验 | PowerShell 5.1 正式 `Rebuild.ps1` 构建成功，`自定义内容.py --verify` 通过，教程配方生成 4 张配图，内嵌教程标记与扩展 5 个文件校验通过 |
+| 浏览器扩展 | Node.js 离线测试 7 项通过 |
+| 网站与界面 | `--website-selftest` 退出码 0，30 项通过 |
+| IPG 与只读诊断 | `--ipg-selftest` 退出码 0，12 项通过；`--ipg-diagnose` 退出码 0 |
+| OCR 与后台捕获 | `--selftest` 返回 `SelfTest.Ready`（版本 `0.5.6.0`），`--capture-selftest` 返回 `Captured=true`，两项退出码均为 0 |
+| 完整发行包 | `EasLoginHelper-v0.5.6-win-x64.zip` 内 8 个文件逐一比对 SHA-256，与单独交付文件一致 |
+
+- EXE SHA-256 `105153c6b93d482545a0fa2d43dbee643149ff4a29235aaac8fe3ca6c22be000`
+- ZIP SHA-256 `97c6168a5f2f15b284545cdb0539c8e5982a4d3c150782808599ae63ba80d602`
