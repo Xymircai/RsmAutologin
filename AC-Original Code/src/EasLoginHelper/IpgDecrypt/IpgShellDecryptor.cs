@@ -11,6 +11,7 @@ internal static class IpgShellDecryptor
 {
     private const uint IdCmdFirst = 1;
     private const uint IdCmdLast = 0x7FFF;
+    internal const uint InvalidCommandOffset = uint.MaxValue;
     private const uint CmfNormal = 0x00000000;
     private const uint CmfExplore = 0x00000004;
     private const uint CmfExtendedVerbs = 0x00000100;
@@ -53,6 +54,22 @@ internal static class IpgShellDecryptor
             name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase);
     }
 
+    internal static bool IsSkippedPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var span = path.AsSpan();
+        while (span.Length > 0)
+        {
+            var sep = span.IndexOfAny(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var segment = sep >= 0 ? span[..sep] : span;
+            if (segment.Length > 0 && SkippedDirectoryNames.Contains(segment.ToString()))
+                return true;
+            if (sep < 0) break;
+            span = span[(sep + 1)..];
+        }
+        return false;
+    }
+
     internal static bool HasNativeContainerSignature(string filePath)
     {
         var extension = Path.GetExtension(filePath);
@@ -80,11 +97,73 @@ internal static class IpgShellDecryptor
         }
     }
 
-    private static IpgFileInspection GuardNativeContainerInspection(IpgFileInspection inspection)
+    internal static bool HasEncryptedMenuSignal(IReadOnlyList<IpgMenuItemSnapshot> items)
     {
-        if (inspection.State != IpgFileState.EncryptedCanDecrypt ||
-            !HasNativeContainerSignature(inspection.Path) ||
-            IpgExplorerShellProxy.IsOcularOverlayLocked(inspection.Path))
+        foreach (var item in items)
+        {
+            var text = NormalizeMenuLabel(item.Text);
+            var verb = item.Verb.Trim();
+            if ((IsFastEncryptCommand(text, verb) && item.Disabled) ||
+                (IsRequestDecryptCommand(text, verb) && !item.Disabled) ||
+                (IsViewPropertiesCommand(text, verb) && !item.Disabled))
+                return true;
+        }
+        return false;
+    }
+
+    internal static bool HasUnencryptedMenuSignal(IReadOnlyList<IpgMenuItemSnapshot> items)
+    {
+        foreach (var item in items)
+        {
+            var text = NormalizeMenuLabel(item.Text);
+            var verb = item.Verb.Trim();
+            if (IsFastEncryptCommand(text, verb) && !item.Disabled)
+                return true;
+        }
+        return false;
+    }
+
+    internal static bool HasUnexpandedIpgRootOnly(IReadOnlyList<IpgMenuItemSnapshot> items)
+    {
+        var hasRoot = false;
+        foreach (var item in items)
+        {
+            var text = NormalizeMenuLabel(item.Text);
+            var verb = item.Verb.Trim();
+            if (IsDecryptCommand(text, verb) ||
+                IsFastEncryptCommand(text, verb) ||
+                IsRequestDecryptCommand(text, verb) ||
+                IsViewPropertiesCommand(text, verb))
+                return false;
+            if (IsIpgRootLabel(text)) hasRoot = true;
+        }
+        return hasRoot;
+    }
+
+    internal static IpgFileInspection GuardNativeContainerInspection(
+        IpgFileInspection inspection,
+        IReadOnlyList<IpgMenuItemSnapshot> items,
+        Func<string, IpgOverlayCheckResult>? overlayProbe = null)
+    {
+        if (inspection.State != IpgFileState.EncryptedCanDecrypt)
+            return inspection;
+
+        // If IP-Guard's own menu already indicates the file is encrypted (e.g. Fast Encryption disabled,
+        // or Request Decryption / View Properties enabled), never downgrade to NotEncrypted even if a
+        // transparent read sees PK/7z bytes or icon overlay detection is unavailable.
+        if (HasEncryptedMenuSignal(items))
+            return inspection;
+
+        if (!HasNativeContainerSignature(inspection.Path))
+            return inspection;
+
+        var overlay = (overlayProbe ?? IpgExplorerShellProxy.CheckOcularOverlay)(inspection.Path);
+        if (overlay == IpgOverlayCheckResult.Locked)
+            return inspection;
+
+        // Only suppress container false-positives when we have positive confirmation it isn't encrypted:
+        // either the overlay handler is active and reports NotLocked, or Fast Encryption is explicitly enabled.
+        if (overlay == IpgOverlayCheckResult.Unavailable && !HasUnencryptedMenuSignal(items))
             return inspection;
 
         return new IpgFileInspection(inspection.Path, IpgFileState.NotEncrypted,
@@ -99,11 +178,12 @@ internal static class IpgShellDecryptor
         DateTime? sinceUtc = null, CancellationToken token = default)
     {
         if (token.IsCancellationRequested) return new IpgFileEnumerationResult([], 0, sinceUtc.HasValue);
-        var effectiveSince = sinceUtc?.ToUniversalTime().AddSeconds(-2);
+        var effectiveSince = sinceUtc?.ToUniversalTime().AddSeconds(-5);
 
         if (!target.IsDirectory)
         {
-            if (!File.Exists(target.Path)) return new IpgFileEnumerationResult([], 0, sinceUtc.HasValue);
+            if (!File.Exists(target.Path) || IsSkippedPath(target.Path))
+                return new IpgFileEnumerationResult([], 0, sinceUtc.HasValue);
             if (effectiveSince is { } cutoff)
             {
                 var info = new FileInfo(target.Path);
@@ -201,28 +281,65 @@ internal static class IpgShellDecryptor
 
         try
         {
-            var direct = QueryFileContextMenu(filePath, preferDirectHandler: true, ClassicQueryFlags);
-            if (direct.Inspection.State != IpgFileState.IpgNotInstalled)
-                return direct;
+            IpgDetailedInspection? bestFallback = null;
+            bool? overlayLockedCache = null;
+            bool GetOverlayLocked() => overlayLockedCache ??= IpgExplorerShellProxy.IsOcularOverlayLocked(filePath);
 
-            // Direct TSafeDocContext returned no IPG items; retry via full Shell IContextMenu aggregation
-            // with CMF_EXPLORE (matching Windows 11 classic "Show more options" menu).
+            bool ShouldContinue(IpgDetailedInspection candidate)
+            {
+                if (candidate.Inspection.State is IpgFileState.IpgNotInstalled or IpgFileState.Error)
+                    return true;
+                if (candidate.Inspection.State == IpgFileState.NotEncrypted)
+                {
+                    if (HasUnexpandedIpgRootOnly(candidate.MenuItems))
+                        return true;
+                    // If the menu gave no explicit Fast Encryption / Decrypt File confirmation and the
+                    // file actually carries IP-Guard's lock overlay, keep trying fallback paths.
+                    if (!HasUnencryptedMenuSignal(candidate.MenuItems) && GetOverlayLocked())
+                        return true;
+                }
+                if (candidate.Inspection.State == IpgFileState.EncryptedCanDecrypt &&
+                    candidate.Inspection.DecryptCommandOffset is null)
+                    return true;
+                return false;
+            }
+
+            void RememberCandidate(IpgDetailedInspection candidate)
+            {
+                if (bestFallback is null ||
+                    (bestFallback.Inspection.State is IpgFileState.IpgNotInstalled or IpgFileState.Error &&
+                     candidate.Inspection.State is not (IpgFileState.IpgNotInstalled or IpgFileState.Error)) ||
+                    (bestFallback.RawMenuCount == 0 && candidate.RawMenuCount > 0))
+                {
+                    bestFallback = candidate;
+                }
+            }
+
+            var direct = QueryFileContextMenu(filePath, preferDirectHandler: true, ClassicQueryFlags);
+            if (!ShouldContinue(direct))
+                return direct;
+            RememberCandidate(direct);
+
+            // Direct TSafeDocContext returned no usable IPG items (or errored / left submenu unexpanded);
+            // retry via full Shell IContextMenu aggregation with CMF_EXPLORE (Win11 classic menu).
             var fallback = QueryFileContextMenu(filePath, preferDirectHandler: false, ClassicQueryFlags);
-            if (fallback.Inspection.State != IpgFileState.IpgNotInstalled)
+            if (!ShouldContinue(fallback))
                 return fallback;
+            RememberCandidate(fallback);
 
             // Some shell handlers only surface entries under extended verbs.
             var extended = QueryFileContextMenu(filePath, preferDirectHandler: false, ClassicQueryFlags | CmfExtendedVerbs);
-            if (extended.Inspection.State != IpgFileState.IpgNotInstalled)
+            if (!ShouldContinue(extended))
                 return extended;
+            RememberCandidate(extended);
 
-            // All in-process COM paths saw 0 IPG items (e.g. Win11 modern SDContext3 skipped the file
+            // All in-process COM paths saw no usable IPG items (e.g. Win11 modern SDContext3 skipped the file
             // and sdcontext64.dll restricts itself to explorer.exe); query classic Explorer verbs out-of-process.
             var explorer = IpgExplorerShellProxy.InspectFileViaExplorer(filePath);
             if (explorer.Inspection.State != IpgFileState.IpgNotInstalled)
                 return explorer;
 
-            return direct.RawMenuCount == 0 ? fallback : direct;
+            return bestFallback ?? (direct.RawMenuCount == 0 ? fallback : direct);
         }
         catch (Exception e) when (e is COMException or ExternalException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -241,7 +358,7 @@ internal static class IpgShellDecryptor
             {
                 var actualSource = usedDirect ? "direct" : "shell";
                 var items = ReadMenuItems(cm, hMenu);
-                var inspection = GuardNativeContainerInspection(ClassifyMenu(filePath, items));
+                var inspection = GuardNativeContainerInspection(ClassifyMenu(filePath, items), items);
                 return new IpgDetailedInspection(inspection, actualSource, items.Count, items.ToArray());
             });
         }
@@ -254,7 +371,8 @@ internal static class IpgShellDecryptor
     }
 
     internal static IpgFileDecryptResult DecryptFile(string filePath, bool silent = true,
-        IpgSilentDecryptScope? sharedSilentScope = null, CancellationToken token = default)
+        IpgSilentDecryptScope? sharedSilentScope = null, CancellationToken token = default,
+        bool enablePopupObserver = true, bool preferExplorerProxy = false)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
             return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Missing, "文件不存在");
@@ -262,76 +380,165 @@ internal static class IpgShellDecryptor
         IpgSilentDecryptScope? ownedScope = null;
         try
         {
-            var activeScope = sharedSilentScope ?? (silent ? (ownedScope = new IpgSilentDecryptScope(true)) : null);
+            var activeScope = sharedSilentScope ?? (enablePopupObserver && silent ? (ownedScope = new IpgSilentDecryptScope(true)) : null);
             var dismissedBefore = activeScope?.DismissedCount ?? 0;
+            var terminalBefore = activeScope?.TerminalSequence ?? 0;
 
-            (IpgFileInspection Inspection, int InvokeHr, bool Invoked) TryInvoke(bool preferDirect, uint queryFlags) =>
-                WithContextMenu(filePath, preferDirect, queryFlags, (cm, hMenu, _) =>
-                {
-                    var items = ReadMenuItems(cm, hMenu);
-                    var inspection = ClassifyMenu(filePath, items);
-                    if (inspection.State != IpgFileState.EncryptedCanDecrypt || inspection.DecryptCommandOffset is not { } offset)
-                        return (Inspection: inspection, InvokeHr: 0, Invoked: false);
-
-                    activeScope?.EnsureActivated();
-                    dismissedBefore = activeScope?.DismissedCount ?? 0;
-                    var hr = InvokeMenuCommand(cm, offset, Path.GetDirectoryName(filePath) ?? "", silent);
-                    return (Inspection: inspection, InvokeHr: hr, Invoked: true);
-                });
-
-            var invokeStatus = TryInvoke(preferDirect: true, ClassicQueryFlags);
-            if (!invokeStatus.Invoked && invokeStatus.Inspection.State == IpgFileState.IpgNotInstalled)
-                invokeStatus = TryInvoke(preferDirect: false, ClassicQueryFlags);
-            if (!invokeStatus.Invoked && invokeStatus.Inspection.State == IpgFileState.IpgNotInstalled)
-                invokeStatus = TryInvoke(preferDirect: false, ClassicQueryFlags | CmfExtendedVerbs);
-
-            if (!invokeStatus.Invoked && invokeStatus.Inspection.State == IpgFileState.IpgNotInstalled)
+            if (preferExplorerProxy)
             {
-                // Fallback to invoking the Decrypt verb directly inside explorer.exe via IShellDispatch.
                 activeScope?.EnsureActivated();
                 dismissedBefore = activeScope?.DismissedCount ?? 0;
-                var explorerResult = IpgExplorerShellProxy.DecryptFileViaExplorer(filePath, token);
-                if (explorerResult.Outcome == IpgDecryptOutcome.Decrypted)
+                var directExplorerResult = IpgExplorerShellProxy.DecryptFileViaExplorer(
+                    filePath, token, knownEncrypted: true, scope: activeScope);
+                if (directExplorerResult.Outcome == IpgDecryptOutcome.Decrypted)
                     activeScope?.WaitForPopupAfterDecrypt(dismissedBefore + 1, 900, token);
-                return explorerResult;
+                return directExplorerResult;
             }
 
-            if (!invokeStatus.Invoked)
+            var beforeSnapshot = IpgExplorerShellProxy.CaptureFileSnapshot(filePath);
+            var wasOverlayLocked = IpgExplorerShellProxy.IsOcularOverlayLocked(filePath);
+
+            (IpgFileInspection Inspection, int InvokeHr, bool Invoked, bool HasUnexpandedRoot, string Stage, string? Error)
+                TryInvokeSafe(bool preferDirect, uint queryFlags, string stageName)
             {
-                return invokeStatus.Inspection.State switch
+                try
                 {
-                    IpgFileState.NotEncrypted => new IpgFileDecryptResult(filePath, IpgDecryptOutcome.AlreadyDecrypted, "无需解密（未加密）"),
-                    IpgFileState.EncryptedNoPermission => new IpgFileDecryptResult(filePath, IpgDecryptOutcome.NoPermission, "已加密但本机无解密授权"),
-                    IpgFileState.IpgNotInstalled => new IpgFileDecryptResult(filePath, IpgDecryptOutcome.IpgNotInstalled, "未检测到 IP-Guard 文档加密系统"),
-                    IpgFileState.Missing => new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Missing, "文件不存在"),
-                    _ => new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Failed, invokeStatus.Inspection.Detail)
-                };
+                    return WithContextMenu(filePath, preferDirect, queryFlags, (cm, hMenu, usedDirect) =>
+                    {
+                        var actualStage = usedDirect ? "direct" : stageName;
+                        var items = ReadMenuItems(cm, hMenu);
+                        var inspection = GuardNativeContainerInspection(ClassifyMenu(filePath, items), items);
+                        var unexpandedRoot = HasUnexpandedIpgRootOnly(items);
+                        if (inspection.State != IpgFileState.EncryptedCanDecrypt || inspection.DecryptCommandOffset is not { } offset)
+                            return (Inspection: inspection, InvokeHr: 0, Invoked: false, HasUnexpandedRoot: unexpandedRoot, Stage: actualStage, Error: (string?)null);
+
+                        activeScope?.EnsureActivated();
+                        dismissedBefore = activeScope?.DismissedCount ?? 0;
+                        terminalBefore = activeScope?.TerminalSequence ?? 0;
+                        var hr = InvokeMenuCommand(cm, offset, Path.GetDirectoryName(filePath) ?? "", silent);
+                        return (Inspection: inspection, InvokeHr: hr, Invoked: true, HasUnexpandedRoot: false, Stage: actualStage, Error: (string?)null);
+                    });
+                }
+                catch (Exception e) when (e is COMException or ExternalException or IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    return (new IpgFileInspection(filePath, IpgFileState.Error, "检查失败：" + e.Message),
+                        0, false, false, stageName, e.GetType().Name + ": " + e.Message);
+                }
             }
 
-            if (invokeStatus.InvokeHr < 0)
-            {
-                return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Failed,
-                    $"调用 IP-Guard 解密失败 (0x{invokeStatus.InvokeHr:X8})");
-            }
+            (bool PreferDirect, uint Flags, string Name)[] stages =
+            [
+                (true, ClassicQueryFlags, "direct"),
+                (false, ClassicQueryFlags, "shell"),
+                (false, ClassicQueryFlags | CmfExtendedVerbs, "extended")
+            ];
 
-            // IP-Guard may complete the filter-driver rewrite slightly asynchronously after InvokeCommand returns.
-            int[] delaysMs = [150, 250, 400, 600, 800];
-            foreach (var delay in delaysMs)
+            var sawEncrypted = wasOverlayLocked;
+            string? lastInvokeError = null;
+            IpgFileInspection? lastNonMissingInspection = null;
+
+            foreach (var (preferDirect, flags, name) in stages)
             {
                 if (token.IsCancellationRequested) break;
-                Thread.Sleep(delay);
-                var check = InspectFile(filePath);
-                if (check.State == IpgFileState.NotEncrypted)
+                var stage = TryInvokeSafe(preferDirect, flags, name);
+
+                if (stage.Invoked)
                 {
-                    activeScope?.WaitForPopupAfterDecrypt(dismissedBefore + 1, 900, token);
-                    return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Decrypted, "已解密");
+                    sawEncrypted = true;
+                    IpgSilentTrace.WriteScoped(activeScope?.Clock, "Shell",
+                        $"Invoke stage={stage.Stage} ext={IpgSilentTrace.SafeExtension(filePath)} hr=0x{stage.InvokeHr:X8} silent={silent}");
+
+                    if (stage.InvokeHr < 0)
+                    {
+                        lastInvokeError = $"调用 IP-Guard 解密失败 (0x{stage.InvokeHr:X8})";
+                        continue;
+                    }
+
+                    // IP-Guard may complete the filter-driver rewrite slightly asynchronously after InvokeCommand returns.
+                    int[] delaysMs = [150, 250, 400, 600, 800];
+                    foreach (var delay in delaysMs)
+                    {
+                        if (token.IsCancellationRequested) break;
+                        IpgStaRunner.PumpWait(delay, token);
+
+                        if (activeScope?.GetTerminalDialogAfter(terminalBefore) is { } dialog &&
+                            IpgDecryptMonitor.MapTerminalDialog(filePath, dialog) is { } mapped)
+                        {
+                            return mapped;
+                        }
+
+                        var check = InspectFile(filePath);
+                        if (check.State == IpgFileState.NotEncrypted)
+                        {
+                            activeScope?.WaitForPopupAfterDecrypt(dismissedBefore + 1, 900, token);
+                            return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Decrypted, "已解密");
+                        }
+                        if (check.State == IpgFileState.EncryptedNoPermission)
+                            return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.NoPermission, "本机无解密授权");
+
+                        var afterSnap = IpgExplorerShellProxy.CaptureFileSnapshot(filePath);
+                        var overlayCleared = wasOverlayLocked && !IpgExplorerShellProxy.IsOcularOverlayLocked(filePath);
+                        if (check.State != IpgFileState.EncryptedCanDecrypt &&
+                            (IpgExplorerShellProxy.SnapshotChanged(beforeSnapshot, afterSnap) || overlayCleared))
+                        {
+                            activeScope?.WaitForPopupAfterDecrypt(dismissedBefore + 1, 900, token);
+                            return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Decrypted, "已解密");
+                        }
+                    }
+
+                    // If still unconfirmed after the initial 2.2s poll, hand off to ConfirmUnconfirmedAsync in the
+                    // parent process (which owns the active WinEvent dialog observer and decides whether to wait
+                    // for a progress/terminal dialog or fall back once to Explorer proxy).
+                    if (activeScope?.GetTerminalDialogAfter(terminalBefore) is { } lateDialog &&
+                        IpgDecryptMonitor.MapTerminalDialog(filePath, lateDialog) is { } lateMapped)
+                    {
+                        return lateMapped;
+                    }
+
+                    return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Unconfirmed,
+                        "已触发解密，但仍显示为加密（文件可能被占用或权限受限）");
                 }
-                if (check.State == IpgFileState.EncryptedNoPermission)
-                    return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.NoPermission, "本机无解密授权");
+
+                if (stage.Inspection.State == IpgFileState.EncryptedCanDecrypt)
+                    sawEncrypted = true;
+
+                if (stage.Inspection.State == IpgFileState.NotEncrypted &&
+                    !stage.HasUnexpandedRoot && !wasOverlayLocked)
+                {
+                    return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.AlreadyDecrypted, "无需解密（未加密）");
+                }
+
+                if (stage.Inspection.State == IpgFileState.EncryptedNoPermission)
+                {
+                    return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.NoPermission, "已加密但本机无解密授权");
+                }
+
+                if (stage.Inspection.State is not (IpgFileState.IpgNotInstalled or IpgFileState.Error))
+                    lastNonMissingInspection = stage.Inspection;
             }
 
-            return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Unconfirmed,
-                "已触发解密，但仍显示为加密（文件可能被占用或权限受限）");
+            if (token.IsCancellationRequested)
+                return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Unconfirmed, "操作已取消");
+
+            // Fallback to invoking the Decrypt verb directly inside explorer.exe via IShellDispatch.
+            activeScope?.EnsureActivated();
+            dismissedBefore = activeScope?.DismissedCount ?? 0;
+            var explorerResult = IpgExplorerShellProxy.DecryptFileViaExplorer(
+                filePath, token, knownEncrypted: sawEncrypted, scope: activeScope);
+            if (explorerResult.Outcome == IpgDecryptOutcome.Decrypted)
+                activeScope?.WaitForPopupAfterDecrypt(dismissedBefore + 1, 900, token);
+
+            if (explorerResult.Outcome == IpgDecryptOutcome.IpgNotInstalled)
+            {
+                if (lastInvokeError is not null)
+                    return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Failed, lastInvokeError);
+                if (lastNonMissingInspection is { State: IpgFileState.EncryptedNoPermission })
+                    return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.NoPermission, "已加密但本机无解密授权");
+                if (sawEncrypted)
+                    return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Unconfirmed,
+                        "已触发解密，但仍显示为加密（文件可能被占用或权限受限）");
+            }
+            return explorerResult;
         }
         catch (Exception e) when (e is COMException or ExternalException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -385,7 +592,10 @@ internal static class IpgShellDecryptor
             return new IpgFileInspection(filePath, IpgFileState.IpgNotInstalled, "未检测到 IP-Guard 文档加密系统");
 
         if (decryptItem is not null && !decryptItem.Disabled)
-            return new IpgFileInspection(filePath, IpgFileState.EncryptedCanDecrypt, "已加密（可解密）", decryptItem.CommandOffset);
+        {
+            uint? offset = decryptItem.CommandOffset == InvalidCommandOffset ? null : decryptItem.CommandOffset;
+            return new IpgFileInspection(filePath, IpgFileState.EncryptedCanDecrypt, "已加密（可解密）", offset);
+        }
 
         var appearsEncrypted =
             (requestDecryptItem is not null && !requestDecryptItem.Disabled) ||
@@ -398,12 +608,25 @@ internal static class IpgShellDecryptor
         return new IpgFileInspection(filePath, IpgFileState.NotEncrypted, "未加密");
     }
 
-    private static string NormalizeMenuLabel(string? text)
+    internal static string NormalizeMenuLabel(string? text)
     {
         if (string.IsNullOrEmpty(text)) return "";
         var tab = text.IndexOf('\t');
         if (tab >= 0) text = text[..tab];
-        return text.Replace("&", "", StringComparison.Ordinal).Trim();
+        var clean = text.Replace("&", "", StringComparison.Ordinal).Trim();
+        while (clean.EndsWith("...", StringComparison.Ordinal) || clean.EndsWith('…'))
+            clean = clean.EndsWith("...", StringComparison.Ordinal) ? clean[..^3].TrimEnd() : clean[..^1].TrimEnd();
+
+        // Strip standard Windows localized accelerator suffix like "(D)" or "（D）" left behind after removing '&'.
+        if (clean.Length >= 3)
+        {
+            var open = clean[^3];
+            var ch = clean[^2];
+            var close = clean[^1];
+            if (((open == '(' && close == ')') || (open == '（' && close == '）')) && char.IsAsciiLetterOrDigit(ch))
+                clean = clean[..^3].TrimEnd();
+        }
+        return clean;
     }
 
     private static bool IsIpgRootLabel(string text) =>
@@ -428,6 +651,10 @@ internal static class IpgShellDecryptor
         return text.Equals("解密文件", StringComparison.Ordinal) ||
             text.Equals("解密檔案", StringComparison.Ordinal) ||
             text.Equals("解密文档", StringComparison.Ordinal) ||
+            text.Equals("解密文檔", StringComparison.Ordinal) ||
+            text.Equals("文件解密", StringComparison.Ordinal) ||
+            text.Equals("文档解密", StringComparison.Ordinal) ||
+            text.Equals("立即解密", StringComparison.Ordinal) ||
             text.Equals("Decrypt file", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -598,9 +825,10 @@ internal static class IpgShellDecryptor
 
             var disabled = (mii.fState & MfsDisabled) != 0;
             var hasSubMenu = mii.hSubMenu != IntPtr.Zero;
-            var commandOffset = mii.wID >= IdCmdFirst && mii.wID <= IdCmdLast ? mii.wID - IdCmdFirst : 0;
+            var validId = mii.wID >= IdCmdFirst && mii.wID <= IdCmdLast;
+            var commandOffset = validId ? mii.wID - IdCmdFirst : (hasSubMenu ? 0u : InvalidCommandOffset);
             var verb = "";
-            if (!hasSubMenu && mii.wID >= IdCmdFirst && mii.wID <= IdCmdLast)
+            if (!hasSubMenu && validId)
                 verb = TryGetVerb(cm, commandOffset);
 
             var text = mii.dwTypeData?.TrimEnd('\0') ?? "";
@@ -615,7 +843,12 @@ internal static class IpgShellDecryptor
 
             if (hasSubMenu)
             {
-                if (cm is IContextMenu2 cm2)
+                if (cm is IContextMenu3 cm3)
+                {
+                    try { cm3.HandleMenuMsg2(WmInitMenuPopup, mii.hSubMenu, (IntPtr)i, out _); }
+                    catch (Exception) { }
+                }
+                else if (cm is IContextMenu2 cm2)
                 {
                     try { cm2.HandleMenuMsg(WmInitMenuPopup, mii.hSubMenu, (IntPtr)i); }
                     catch (Exception) { }
@@ -785,6 +1018,16 @@ internal static class IpgShellDecryptor
         [PreserveSig] int HandleMenuMsg(uint uMsg, IntPtr wParam, IntPtr lParam);
     }
 
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("BCFCE0A0-EC17-11D0-8D10-00A0C90F2719")]
+    private interface IContextMenu3
+    {
+        [PreserveSig] int QueryContextMenu(IntPtr hMenu, uint indexMenu, uint idCmdFirst, uint idCmdLast, uint uFlags);
+        [PreserveSig] int InvokeCommand(ref CMINVOKECOMMANDINFOEX pici);
+        [PreserveSig] int GetCommandString(UIntPtr idCmd, uint uFlags, IntPtr pwReserved, [Out, MarshalAs(UnmanagedType.LPArray)] byte[] pszName, uint cchMax);
+        [PreserveSig] int HandleMenuMsg(uint uMsg, IntPtr wParam, IntPtr lParam);
+        [PreserveSig] int HandleMenuMsg2(uint uMsg, IntPtr wParam, IntPtr lParam, out IntPtr plResult);
+    }
+
     [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214E8-0000-0000-C000-000000000046")]
     private interface IShellExtInit
     {
@@ -794,9 +1037,13 @@ internal static class IpgShellDecryptor
 
 internal sealed class IpgStaRunner : IDisposable
 {
-    private readonly BlockingCollection<Action> _queue = new();
+    private const uint QsAllEvents = 0x04BF;
+    private const uint PmRemove = 0x0001;
+
+    private readonly ConcurrentQueue<Action> _queue = new();
+    private readonly AutoResetEvent _signal = new(false);
     private readonly Thread _thread;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     internal IpgStaRunner()
     {
@@ -811,25 +1058,71 @@ internal sealed class IpgStaRunner : IDisposable
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
-            _queue.Add(() =>
+            _queue.Enqueue(() =>
             {
                 if (token.IsCancellationRequested) { tcs.TrySetCanceled(token); return; }
                 try { tcs.TrySetResult(work()); }
                 catch (Exception e) { tcs.TrySetException(e); }
             });
+            _signal.Set();
         }
-        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException)
+        catch (ObjectDisposedException)
         {
             tcs.TrySetCanceled();
         }
         return tcs.Task;
     }
 
+    internal static void PumpWait(int milliseconds, CancellationToken token)
+    {
+        if (milliseconds <= 0 || token.IsCancellationRequested) return;
+        var isSta = Thread.CurrentThread.GetApartmentState() == ApartmentState.STA;
+        var until = Environment.TickCount64 + milliseconds;
+        while (!token.IsCancellationRequested)
+        {
+            if (isSta) PumpPendingMessages();
+            var remaining = until - Environment.TickCount64;
+            if (remaining <= 0) break;
+            var slice = (uint)Math.Min(remaining, 25);
+            if (isSta)
+                _ = MsgWaitForMultipleObjects(0, null, false, slice, QsAllEvents);
+            else
+                Thread.Sleep((int)slice);
+        }
+        if (isSta) PumpPendingMessages();
+    }
+
     private void Loop()
     {
-        foreach (var item in _queue.GetConsumingEnumerable())
+        var addedRef = false;
+        try
         {
-            item();
+            _signal.SafeWaitHandle.DangerousAddRef(ref addedRef);
+            var handles = new[] { _signal.SafeWaitHandle.DangerousGetHandle() };
+            while (true)
+            {
+                while (_queue.TryDequeue(out var item))
+                {
+                    item();
+                    PumpPendingMessages();
+                }
+                if (_disposed) break;
+                _ = MsgWaitForMultipleObjects(1, handles, false, 100, QsAllEvents);
+                PumpPendingMessages();
+            }
+        }
+        finally
+        {
+            if (addedRef) _signal.SafeWaitHandle.DangerousRelease();
+        }
+    }
+
+    private static void PumpPendingMessages()
+    {
+        while (PeekMessageW(out var msg, IntPtr.Zero, 0, 0, PmRemove))
+        {
+            TranslateMessage(ref msg);
+            DispatchMessageW(ref msg);
         }
     }
 
@@ -837,8 +1130,35 @@ internal sealed class IpgStaRunner : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _queue.CompleteAdding();
-        _thread.Join(1000);
-        _queue.Dispose();
+        try { _signal.Set(); } catch (ObjectDisposedException) { }
+        _thread.Join(1500);
+        _signal.Dispose();
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSG
+    {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public int ptX;
+        public int ptY;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern uint MsgWaitForMultipleObjects(uint nCount, IntPtr[]? pHandles,
+        [MarshalAs(UnmanagedType.Bool)] bool fWaitAll, uint dwMilliseconds, uint dwWakeMask);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PeekMessageW(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax, uint wRemoveMsg);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TranslateMessage(ref MSG lpMsg);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DispatchMessageW(ref MSG lpMsg);
 }

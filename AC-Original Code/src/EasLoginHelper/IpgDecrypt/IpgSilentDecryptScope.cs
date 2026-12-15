@@ -35,6 +35,7 @@ internal sealed class IpgSilentDecryptScope : IDisposable
     internal bool BeepSuppressed => _suppressor?.BeepSuppressed ?? false;
     internal long TerminalSequence => _suppressor?.TerminalSequence ?? 0;
     internal IpgTerminalDialog? GetTerminalDialogAfter(long sequence) => _suppressor?.GetTerminalDialogAfter(sequence);
+    internal bool HasVisibleIpgDialog() => _suppressor?.HasVisibleIpgDialog() ?? false;
 
     internal void EnsureActivated()
     {
@@ -105,6 +106,7 @@ internal sealed class IpgPopupSuppressor : IDisposable
     private readonly ManualResetEventSlim _ready = new(false);
     private readonly ConcurrentDictionary<uint, (bool IsIpg, string Name)> _pidInfoCache = new();
     private readonly Dictionary<IntPtr, (long OriginalExStyle, RECT OriginalRect, long CloakedAtTick)> _cloaked = new();
+    private readonly ConcurrentDictionary<IntPtr, (long DismissedAtTick, bool RetriedClose)> _closingDismissed = new();
     private readonly HashSet<IntPtr> _dismissedWindows = [];
     private readonly HashSet<IntPtr> _knownPreexistingWindows = [];
     private readonly HashSet<IntPtr> _loggedCandidates = [];
@@ -155,6 +157,45 @@ internal sealed class IpgPopupSuppressor : IDisposable
         {
             Thread.Sleep(15);
         }
+
+        // Wait briefly for dismissed modal dialogs to actually finish closing so sdhelper2.exe is ready
+        // for the next file in batch decryption.
+        var closeUntil = Math.Min(until + 250, Environment.TickCount64 + 350);
+        while (HasOpenDismissedWindow() && Environment.TickCount64 < closeUntil && !token.IsCancellationRequested && !_stopping)
+        {
+            Thread.Sleep(15);
+        }
+    }
+
+    internal bool HasVisibleIpgDialog()
+    {
+        if (_stopping || _disposed) return false;
+        var found = false;
+        try
+        {
+            EnumWindows((hwnd, _) =>
+            {
+                if (!IsWindowVisible(hwnd) || _closingDismissed.ContainsKey(hwnd)) return true;
+                if (!string.Equals(ReadClassName(hwnd), "#32770", StringComparison.Ordinal)) return true;
+                GetWindowThreadProcessId(hwnd, out var pid);
+                var (isIpg, _) = GetProcessInfo(pid);
+                if (!isIpg) return true;
+                found = true;
+                return false;
+            }, IntPtr.Zero);
+        }
+        catch (Exception) { }
+        return found;
+    }
+
+    private bool HasOpenDismissedWindow()
+    {
+        foreach (var hwnd in _closingDismissed.Keys)
+        {
+            if (IsWindow(hwnd) && IsWindowVisible(hwnd))
+                return true;
+        }
+        return false;
     }
 
     private void HookLoop()
@@ -269,7 +310,12 @@ internal sealed class IpgPopupSuppressor : IDisposable
     private void MaybeCloakOnCreate(IntPtr hwnd, string sourceEvent)
     {
         if (!_suppressUi) return;
-        if (!IsWindow(hwnd) || _cloaked.ContainsKey(hwnd) || _dismissedWindows.Contains(hwnd) || _knownPreexistingWindows.Contains(hwnd)) return;
+        if (!IsWindow(hwnd) || _cloaked.ContainsKey(hwnd) || _dismissedWindows.Contains(hwnd)) return;
+        if (_knownPreexistingWindows.Contains(hwnd))
+        {
+            if (!IsWindowVisible(hwnd)) return;
+            _knownPreexistingWindows.Remove(hwnd);
+        }
         if (!IsLikelyIpgDialogCandidate(hwnd, out var pid, out var procName, out var className)) return;
 
         // Zero SendMessage calls before cloaking so the dialog is hidden before DWM renders its first frame.
@@ -297,6 +343,26 @@ internal sealed class IpgPopupSuppressor : IDisposable
 
     private void SweepAllWindows()
     {
+        // Prune destroyed HWNDs so Windows handle recycling cannot ignore newly created dialogs.
+        _dismissedWindows.RemoveWhere(h => !IsWindow(h));
+        _terminalWindows.RemoveWhere(h => !IsWindow(h));
+        _loggedCandidates.RemoveWhere(h => !IsWindow(h));
+        _knownPreexistingWindows.RemoveWhere(h => !IsWindow(h));
+
+        var now = Environment.TickCount64;
+        foreach (var pair in _closingDismissed.ToArray())
+        {
+            if (!IsWindow(pair.Key) || !IsWindowVisible(pair.Key))
+            {
+                _closingDismissed.TryRemove(pair.Key, out _);
+            }
+            else if (!pair.Value.RetriedClose && now - pair.Value.DismissedAtTick >= 120)
+            {
+                _closingDismissed[pair.Key] = (pair.Value.DismissedAtTick, true);
+                PostMessageW(pair.Key, WmClose, IntPtr.Zero, IntPtr.Zero);
+            }
+        }
+
         // Only inspect already-cloaked windows and currently visible #32770 dialogs.
         // Never send cross-process WM_GETTEXT to invisible helper windows (avoids 200-300ms hook stalls).
         foreach (var cloakedHwnd in _cloaked.Keys.ToArray())
@@ -309,10 +375,11 @@ internal sealed class IpgPopupSuppressor : IDisposable
         {
             try
             {
-                if (_dismissedWindows.Contains(hwnd) || _knownPreexistingWindows.Contains(hwnd) || _cloaked.ContainsKey(hwnd))
+                if (_dismissedWindows.Contains(hwnd) || _cloaked.ContainsKey(hwnd))
                     return true;
                 if (!IsWindowVisible(hwnd))
                     return true;
+                _knownPreexistingWindows.Remove(hwnd);
                 if (!string.Equals(ReadClassName(hwnd), "#32770", StringComparison.Ordinal))
                     return true;
                 MaybeCloakOnCreate(hwnd, "SWEEP");
@@ -322,7 +389,7 @@ internal sealed class IpgPopupSuppressor : IDisposable
             return true;
         }, IntPtr.Zero);
 
-        var now = Environment.TickCount64;
+        now = Environment.TickCount64;
         foreach (var pair in _cloaked.ToArray())
         {
             if (!IsWindow(pair.Key))
@@ -340,7 +407,12 @@ internal sealed class IpgPopupSuppressor : IDisposable
 
     private void InspectAndHandleWindow(IntPtr hwnd, string sourceEvent)
     {
-        if (!IsWindow(hwnd) || _dismissedWindows.Contains(hwnd) || _knownPreexistingWindows.Contains(hwnd)) return;
+        if (!IsWindow(hwnd) || _dismissedWindows.Contains(hwnd)) return;
+        if (_knownPreexistingWindows.Contains(hwnd))
+        {
+            if (!IsWindowVisible(hwnd)) return;
+            _knownPreexistingWindows.Remove(hwnd);
+        }
 
         var className = ReadClassName(hwnd);
         if (!string.Equals(className, "#32770", StringComparison.Ordinal)) return;
@@ -436,6 +508,7 @@ internal sealed class IpgPopupSuppressor : IDisposable
                 SetForegroundWindow(_previousForeground);
             _cloaked.Remove(hwnd);
             _dismissedWindows.Add(hwnd);
+            _closingDismissed[hwnd] = (Environment.TickCount64, false);
             var total = Interlocked.Increment(ref _dismissedCount);
             IpgSilentTrace.WriteScoped(_sw, "Dismiss",
                 $"ev={sourceEvent} hwnd=0x{hwnd.ToInt64():X} pid={pid}({procName}) wasVis={isVisible} wasCloaked={isCloaked} kind={terminalKind} " +
@@ -459,6 +532,7 @@ internal sealed class IpgPopupSuppressor : IDisposable
         if (className.StartsWith("WindowsForms10.", StringComparison.OrdinalIgnoreCase)) return IpgTerminalDialogKind.None;
         var texts = childTexts.Select(t => t.Trim()).Where(t => t.Length > 0).ToArray();
         if (texts.Any(t => t.Contains("没有合法的文件", StringComparison.Ordinal) ||
+            t.Contains("没有需要解密", StringComparison.Ordinal) ||
             t.Contains("No valid file", StringComparison.OrdinalIgnoreCase)))
             return IpgTerminalDialogKind.NoValidFile;
 

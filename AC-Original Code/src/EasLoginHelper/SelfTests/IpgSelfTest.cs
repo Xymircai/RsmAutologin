@@ -40,19 +40,38 @@ internal static class IpgSelfTest
                 new("打开(&O)", "open", false, 1, false),
                 new("属性(&R)", "properties", false, 2, false)
             ]);
+            var accelEncrypted = IpgShellDecryptor.ClassifyMenu("sample.xlsx", [
+                new("文档加密系统(&S)", "", false, 0, true),
+                new("快速加密(&E)", "", true, 1, false),
+                new("解密文件(&D)...", "", false, 3, false)
+            ]);
+            var invalidOffsetEncrypted = IpgShellDecryptor.ClassifyMenu("sample.xlsx", [
+                new("解密文件", "", false, IpgShellDecryptor.InvalidCommandOffset, false)
+            ]);
+            IpgMenuItemSnapshot[] rootOnlyMenu = [new("文档加密系统", "", false, 0, true)];
             results["IpgMenuClassification"] =
                 enEncrypted.State == IpgFileState.EncryptedCanDecrypt && enEncrypted.DecryptCommandOffset == 1 &&
                 zhEncrypted.State == IpgFileState.EncryptedCanDecrypt && zhEncrypted.DecryptCommandOffset == 2 &&
+                accelEncrypted.State == IpgFileState.EncryptedCanDecrypt && accelEncrypted.DecryptCommandOffset == 3 &&
+                invalidOffsetEncrypted.State == IpgFileState.EncryptedCanDecrypt && invalidOffsetEncrypted.DecryptCommandOffset is null &&
+                IpgShellDecryptor.HasUnexpandedIpgRootOnly(rootOnlyMenu) &&
+                !IpgShellDecryptor.HasUnexpandedIpgRootOnly([
+                    new("文档加密系统", "", false, 0, true),
+                    new("快速加密", "", false, 1, false)
+                ]) &&
                 unencrypted.State == IpgFileState.NotEncrypted &&
                 noPerm.State == IpgFileState.EncryptedNoPermission &&
                 notInstalled.State == IpgFileState.IpgNotInstalled &&
                 IpgExplorerShellProxy.IsDecryptVerbName("解密文件") &&
+                IpgExplorerShellProxy.IsDecryptVerbName("解密文件(&D)") &&
+                IpgExplorerShellProxy.IsDecryptVerbName("解密文件(&D)...") &&
                 IpgExplorerShellProxy.IsDecryptVerbName("&Decrypt file") &&
                 !IpgExplorerShellProxy.IsDecryptVerbName("申请解密") &&
+                !IpgExplorerShellProxy.IsDecryptVerbName("申请解密(&R)") &&
                 !IpgExplorerShellProxy.IsDecryptVerbName("Request decryption") &&
                 IpgExplorerShellProxy.IsAnyIpgVerbName("申请解密") &&
                 IpgExplorerShellProxy.IsAnyIpgVerbName("申请外发") &&
-                IpgExplorerShellProxy.ClassifyExplorerVerbs("locked.docx", ["打开(&O)", "解密文件"], overlayLocked: true).State == IpgFileState.EncryptedCanDecrypt &&
+                IpgExplorerShellProxy.ClassifyExplorerVerbs("locked.docx", ["打开(&O)", "解密文件(&D)"], overlayLocked: true).State == IpgFileState.EncryptedCanDecrypt &&
                 IpgExplorerShellProxy.ClassifyExplorerVerbs("plain.docx", ["打开(&O)", "申请解密", "申请外发"], overlayLocked: false).State == IpgFileState.NotEncrypted &&
                 IpgExplorerShellProxy.ClassifyExplorerVerbs("locked.docx", ["打开(&O)", "申请解密", "申请外发"], overlayLocked: true).State == IpgFileState.ExplorerProxyReady &&
                 IpgExplorerShellProxy.ClassifyExplorerVerbs("locked.docx", ["打开(&O)"], overlayLocked: true).State == IpgFileState.ExplorerProxyReady &&
@@ -157,12 +176,59 @@ internal static class IpgSelfTest
                 !IpgShellDecryptor.HasNativeContainerSignature(customZip) &&
                 !IpgShellDecryptor.HasNativeContainerSignature(normalFile) &&
                 IpgPopupSuppressor.ClassifyTerminalDialog("#32770", "信息", ["没有合法的文件", "确定"]) == IpgTerminalDialogKind.NoValidFile &&
+                IpgPopupSuppressor.ClassifyTerminalDialog("#32770", "信息", ["没有需要解密的文件", "确定"]) == IpgTerminalDialogKind.NoValidFile &&
                 IpgPopupSuppressor.ClassifyTerminalDialog("#32770", "错误", [failureDialog.Text, "确定"]) == IpgTerminalDialogKind.Failure &&
                 IpgPopupSuppressor.ClassifyTerminalDialog("#32770", "信息", ["解密文件完成！", "确定"]) == IpgTerminalDialogKind.Success &&
                 IpgPopupSuppressor.ClassifyTerminalDialog("#32770", "正在处理", ["请稍等...", "取消"]) == IpgTerminalDialogKind.None &&
                 IpgDecryptMonitor.MapTerminalDialog(nativeZip, noValidDialog)?.Outcome == IpgDecryptOutcome.AlreadyDecrypted &&
                 IpgDecryptMonitor.MapTerminalDialog(customZip, failureDialog)?.Outcome == IpgDecryptOutcome.Failed &&
                 IpgDecryptMonitor.MapTerminalDialog(customZip, failureDialog)?.Detail.Contains("0x40004", StringComparison.OrdinalIgnoreCase) == true;
+
+            // Container guard must preserve encrypted .xlsx/.zip when menu or overlay indicates encryption
+            // (or overlay is unavailable without an explicit unencrypted menu signal), while still filtering plain containers.
+            IpgMenuItemSnapshot[] encryptedContainerMenu = [
+                new("快速加密", "Fast Encryption", true, 1, false),
+                new("解密文件", "Decrypt file ", false, 2, false)
+            ];
+            IpgMenuItemSnapshot[] plainContainerMenu = [
+                new("快速加密", "Fast Encryption", false, 1, false),
+                new("解密文件", "Decrypt file ", false, 2, false)
+            ];
+            IpgMenuItemSnapshot[] decryptOnlyMenu = [
+                new("解密文件", "Decrypt file ", false, 2, false)
+            ];
+            var baseCanDecrypt = new IpgFileInspection(nativeXlsx, IpgFileState.EncryptedCanDecrypt, "已加密（可解密）", 2);
+            var tailProbePath = Path.Combine(testDirectory, "tail-check.bin");
+            var tailData = new byte[256];
+            File.WriteAllBytes(tailProbePath, tailData);
+            var fixedTime = new DateTime(2026, 12, 15, 10, 0, 0, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(tailProbePath, fixedTime);
+            var snapBefore = IpgExplorerShellProxy.CaptureFileSnapshot(tailProbePath);
+            tailData[^1] = 0xAB;
+            File.WriteAllBytes(tailProbePath, tailData);
+            File.SetLastWriteTimeUtc(tailProbePath, fixedTime);
+            var snapAfter = IpgExplorerShellProxy.CaptureFileSnapshot(tailProbePath);
+            results["IpgContainerAndWatermarkGuards"] =
+                IpgShellDecryptor.GuardNativeContainerInspection(baseCanDecrypt, encryptedContainerMenu, _ => IpgOverlayCheckResult.NotLocked).State == IpgFileState.EncryptedCanDecrypt &&
+                IpgShellDecryptor.GuardNativeContainerInspection(baseCanDecrypt, encryptedContainerMenu, _ => IpgOverlayCheckResult.Unavailable).State == IpgFileState.EncryptedCanDecrypt &&
+                IpgShellDecryptor.GuardNativeContainerInspection(baseCanDecrypt, decryptOnlyMenu, _ => IpgOverlayCheckResult.Unavailable).State == IpgFileState.EncryptedCanDecrypt &&
+                IpgShellDecryptor.GuardNativeContainerInspection(baseCanDecrypt, decryptOnlyMenu, _ => IpgOverlayCheckResult.Locked).State == IpgFileState.EncryptedCanDecrypt &&
+                IpgShellDecryptor.GuardNativeContainerInspection(baseCanDecrypt, plainContainerMenu, _ => IpgOverlayCheckResult.NotLocked).State == IpgFileState.NotEncrypted &&
+                IpgShellDecryptor.GuardNativeContainerInspection(baseCanDecrypt, plainContainerMenu, _ => IpgOverlayCheckResult.Unavailable).State == IpgFileState.NotEncrypted &&
+                IpgShellDecryptor.IsSkippedPath(baksdFile) &&
+                !IpgShellDecryptor.IsSkippedPath(nestedFile) &&
+                IpgExplorerShellProxy.SnapshotChanged(snapBefore, snapAfter) &&
+                IpgDecryptMonitor.ShouldAdvanceWatermarkAfterInspect(0, 0, 0, 0, 0) &&
+                !IpgDecryptMonitor.ShouldAdvanceWatermarkAfterInspect(0, 0, 0, 1, 0) &&
+                !IpgDecryptMonitor.ShouldAdvanceWatermarkAfterInspect(0, 0, 0, 0, 1) &&
+                !IpgDecryptMonitor.ShouldAdvanceWatermarkAfterInspect(0, 0, 1, 0, 0) &&
+                IpgDecryptMonitor.ShouldAdvanceWatermarkAfterProcess(false, false, 0, 0, 0, 0, 0) &&
+                !IpgDecryptMonitor.ShouldAdvanceWatermarkAfterProcess(false, false, 0, 0, 1, 0, 0) &&
+                !IpgDecryptMonitor.ShouldAdvanceWatermarkAfterProcess(false, false, 0, 0, 0, 1, 0) &&
+                !IpgDecryptMonitor.ShouldAdvanceWatermarkAfterProcess(false, false, 0, 0, 0, 0, 1) &&
+                IpgDecryptMonitor.IsRetryableFailureCategory("检查失败") &&
+                IpgDecryptMonitor.IsRetryableFailureCategory("菜单未响应") &&
+                !IpgDecryptMonitor.IsRetryableFailureCategory("无解密权限");
 
             // 4. Real Shell IContextMenu read-only inspection on a clean temp file (never mutates/decrypts)
             var realInspect = IpgShellDecryptor.InspectFile(normalFile);
@@ -291,7 +357,7 @@ internal static class IpgSelfTest
             }
         }
 
-        var success = error.Length == 0 && results.Count == 11 && results.Values.All(value => value);
+        var success = error.Length == 0 && results.Count == 12 && results.Values.All(value => value);
         SettingsStore.WriteAtomically(Path.Combine(SettingsStore.DataDirectory, "ipg-selftest.json"),
             new { Success = success, Checks = results, ErrorCode = error, CreatedUtc = DateTime.UtcNow });
         return success ? 0 : 1;

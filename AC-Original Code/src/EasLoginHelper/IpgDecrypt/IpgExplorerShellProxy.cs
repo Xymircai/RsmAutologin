@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 using System.Reflection;
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 
 namespace EasLoginHelper;
+
+internal enum IpgOverlayCheckResult
+{
+    Unavailable,
+    NotLocked,
+    Locked
+}
+
+internal readonly record struct IpgFileSnapshot(long Length, DateTime LastWriteUtc, byte[] Head, byte[] Tail);
 
 /// <summary>
 /// Executes Shell FolderItem.Verbs() and FolderItemVerb.DoIt() out-of-process inside explorer.exe
@@ -17,7 +27,7 @@ internal static class IpgExplorerShellProxy
     private static readonly Guid TopLevelBrowserService = new("4C96BE40-915C-11CF-99D3-00AA004AE837");
     private static readonly Guid DispatchInterface = new("00020400-0000-0000-C000-000000000046");
 
-    private static readonly Guid[] OcularOverlayClsids =
+    private static readonly Guid[] DefaultOcularOverlayClsids =
     [
         new("5B328FFB-AEB9-4F8E-BD0A-9C39DFCAC7F7"), // 0OcularOverlayIcon
         new("566B7C0B-3009-472b-89E6-86C4876D7F39"), // 1OcularOverlayIcon
@@ -25,14 +35,20 @@ internal static class IpgExplorerShellProxy
         new("30288C02-55C4-47FA-9582-183718C05C59")  // 8OcularOverlayIcon
     ];
 
+    private static readonly Lazy<Guid[]> ResolvedOverlayClsids = new(DiscoverOcularOverlayClsids);
+
+    // Put IP-Guard's actual registered canonical verbs first; localized display text only as final fallback.
     private static readonly string[] CanonicalDecryptVerbs =
     [
-        "解密文件",
-        "Decrypt file",
         "Decrypt file ",
-        "解密檔案",
-        "解密文档"
+        "Decrypt file",
+        "解密文件",
+        "解密文档",
+        "解密檔案"
     ];
+
+    internal static string[] ListOverlayHandlerClsids() =>
+        ResolvedOverlayClsids.Value.Select(g => g.ToString("B")).ToArray();
 
     internal static IpgDetailedInspection InspectFileViaExplorer(string filePath)
     {
@@ -82,7 +98,8 @@ internal static class IpgExplorerShellProxy
         return new IpgFileInspection(filePath, IpgFileState.IpgNotInstalled, "资源管理器经典菜单中未检测到 IP-Guard");
     }
 
-    internal static IpgFileDecryptResult DecryptFileViaExplorer(string filePath, CancellationToken token = default)
+    internal static IpgFileDecryptResult DecryptFileViaExplorer(string filePath, CancellationToken token = default,
+        bool knownEncrypted = false, IpgSilentDecryptScope? scope = null)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
             return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Missing, "文件不存在");
@@ -90,34 +107,99 @@ internal static class IpgExplorerShellProxy
         try
         {
             var before = CaptureFileSnapshot(filePath);
-            var wasOverlayLocked = IsOcularOverlayLocked(filePath);
+            var overlayBefore = CheckOcularOverlay(filePath);
+            var wasOverlayLocked = overlayBefore == IpgOverlayCheckResult.Locked;
+            var expectEncrypted = wasOverlayLocked || knownEncrypted;
+            var terminalBefore = scope?.TerminalSequence ?? 0;
 
-            var invokeAttempt = InvokeExplorerDecryptVerb(filePath, allowCanonicalFallback: wasOverlayLocked);
-            if (!invokeAttempt.Invoked)
+            var directVerb = InvokeMatchingExplorerVerb(filePath);
+            if (directVerb.Invoked)
             {
-                if (wasOverlayLocked)
-                    return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.NoPermission, "文件已加密，但资源管理器经典菜单未开放直接解密（可能无解密授权或仅在子菜单中）");
-                if (invokeAttempt.HasAnyIpgVerb)
-                    return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.AlreadyDecrypted, "无需解密（未加密）");
-                return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.IpgNotInstalled, "资源管理器中未找到 IP-Guard「解密文件」命令");
+                IpgSilentTrace.WriteScoped(scope?.Clock, "Explorer",
+                    $"DoIt verb='{IpgSilentTrace.Truncate(directVerb.MatchedVerbName, 30)}' overlay={overlayBefore} knownEncrypted={knownEncrypted}");
+
+                int[] delaysMs = expectEncrypted ? [200, 300, 500, 700, 900] : [200, 350, 500, 700];
+                foreach (var delay in delaysMs)
+                {
+                    if (token.IsCancellationRequested) break;
+                    IpgStaRunner.PumpWait(delay, token);
+                    if (CheckTerminalOverride(filePath, scope, terminalBefore) is { } terminalRes)
+                        return terminalRes;
+                    var after = CaptureFileSnapshot(filePath);
+                    if (SnapshotChanged(before, after) || (wasOverlayLocked && !IsOcularOverlayLocked(filePath)))
+                        return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Decrypted, "已通过资源管理器解密");
+                }
+
+                if (CheckTerminalOverride(filePath, scope, terminalBefore) is { } lateTerminal)
+                    return lateTerminal;
+
+                if (expectEncrypted)
+                    return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Unconfirmed, "已通过资源管理器触发解密，状态待确认");
+
+                return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.AlreadyDecrypted, "无需解密（未加密或已解密）");
             }
 
-            // Give explorer.exe + sdhelper2.exe a brief window to rewrite the file if it was encrypted.
-            // On an unencrypted file, DoIt() is a ~3ms no-op and the file bytes/length/timestamp stay unchanged.
-            int[] delaysMs = wasOverlayLocked ? [200, 300, 500, 700] : [120, 220];
-            foreach (var delay in delaysMs)
+            if (expectEncrypted)
             {
-                if (token.IsCancellationRequested) break;
-                Thread.Sleep(delay);
-                var after = CaptureFileSnapshot(filePath);
-                if (SnapshotChanged(before, after) || (wasOverlayLocked && !IsOcularOverlayLocked(filePath)))
-                    return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Decrypted, "已通过资源管理器解密");
+                // "解密文件" was not exposed as a top-level FolderItemVerb (e.g. inside "文档加密系统" submenu).
+                // Shell32 FolderItem.InvokeVerbEx silently returns without throwing on unrecognized verbs, so we
+                // verify each canonical candidate sequentially instead of stopping at the first non-throwing call.
+                var triedAny = false;
+                for (var idx = 0; idx < CanonicalDecryptVerbs.Length; idx++)
+                {
+                    if (token.IsCancellationRequested) break;
+                    var canonical = CanonicalDecryptVerbs[idx];
+                    if (!TryInvokeCanonicalExplorerVerb(filePath, canonical)) continue;
+                    triedAny = true;
+                    IpgSilentTrace.WriteScoped(scope?.Clock, "Explorer",
+                        $"InvokeVerbEx candidate[{idx}]='{canonical}' overlay={overlayBefore}");
+
+                    int[] probeDelays = idx < 2 ? [200, 350, 450] : [200, 300];
+                    var dialogSeen = false;
+                    foreach (var delay in probeDelays)
+                    {
+                        if (token.IsCancellationRequested) break;
+                        IpgStaRunner.PumpWait(delay, token);
+                        if (CheckTerminalOverride(filePath, scope, terminalBefore) is { } terminalRes)
+                            return terminalRes;
+                        var after = CaptureFileSnapshot(filePath);
+                        if (SnapshotChanged(before, after) || (wasOverlayLocked && !IsOcularOverlayLocked(filePath)))
+                            return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Decrypted, "已通过资源管理器解密");
+                        if (scope?.GetTerminalDialogAfter(terminalBefore) is not null ||
+                            scope?.HasVisibleIpgDialog() == true)
+                        {
+                            dialogSeen = true;
+                            break;
+                        }
+                    }
+
+                    if (dialogSeen)
+                    {
+                        foreach (var extraDelay in new[] { 300, 500, 700 })
+                        {
+                            if (token.IsCancellationRequested) break;
+                            IpgStaRunner.PumpWait(extraDelay, token);
+                            if (CheckTerminalOverride(filePath, scope, terminalBefore) is { } terminalRes)
+                                return terminalRes;
+                            var after = CaptureFileSnapshot(filePath);
+                            if (SnapshotChanged(before, after) || (wasOverlayLocked && !IsOcularOverlayLocked(filePath)))
+                                return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Decrypted, "已通过资源管理器解密");
+                        }
+                        break;
+                    }
+                }
+
+                if (triedAny)
+                    return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Unconfirmed,
+                        "已尝试通过资源管理器经典菜单触发解密，状态待确认");
+
+                return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.NoPermission,
+                    "文件已加密，但资源管理器经典菜单未开放直接解密（可能无解密授权或仅在子菜单中）");
             }
 
-            if (wasOverlayLocked)
-                return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.Unconfirmed, "已通过资源管理器触发解密，状态待确认");
-
-            return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.AlreadyDecrypted, "无需解密（未加密或已解密）");
+            if (directVerb.HasAnyIpgVerb)
+                return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.AlreadyDecrypted, "无需解密（未加密）");
+            return new IpgFileDecryptResult(filePath, IpgDecryptOutcome.IpgNotInstalled, "资源管理器中未找到 IP-Guard「解密文件」命令");
         }
         catch (Exception e) when (e is COMException or ExternalException or TargetInvocationException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
@@ -126,10 +208,17 @@ internal static class IpgExplorerShellProxy
         }
     }
 
+    private static IpgFileDecryptResult? CheckTerminalOverride(string filePath, IpgSilentDecryptScope? scope, long terminalBefore)
+    {
+        if (scope?.GetTerminalDialogAfter(terminalBefore) is { } dialog)
+            return IpgDecryptMonitor.MapTerminalDialog(filePath, dialog);
+        return null;
+    }
+
     internal static bool IsDecryptVerbName(string? raw)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return false;
-        var text = raw.Replace("&", "", StringComparison.Ordinal).Trim();
+        var text = IpgShellDecryptor.NormalizeMenuLabel(raw);
+        if (text.Length == 0) return false;
         if (text.Contains("申请", StringComparison.Ordinal) ||
             text.Contains("申請", StringComparison.Ordinal) ||
             text.Contains("外发", StringComparison.Ordinal) ||
@@ -139,6 +228,10 @@ internal static class IpgExplorerShellProxy
         return text.Equals("解密文件", StringComparison.Ordinal) ||
             text.Equals("解密檔案", StringComparison.Ordinal) ||
             text.Equals("解密文档", StringComparison.Ordinal) ||
+            text.Equals("解密文檔", StringComparison.Ordinal) ||
+            text.Equals("文件解密", StringComparison.Ordinal) ||
+            text.Equals("文档解密", StringComparison.Ordinal) ||
+            text.Equals("立即解密", StringComparison.Ordinal) ||
             text.Equals("Decrypt file", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -146,7 +239,7 @@ internal static class IpgExplorerShellProxy
     {
         if (string.IsNullOrWhiteSpace(raw)) return false;
         if (IsDecryptVerbName(raw)) return true;
-        var text = raw.Replace("&", "", StringComparison.Ordinal).Trim();
+        var text = IpgShellDecryptor.NormalizeMenuLabel(raw);
         return text.Equals("申请解密", StringComparison.Ordinal) ||
             text.Equals("申請解密", StringComparison.Ordinal) ||
             text.Equals("申请外发", StringComparison.Ordinal) ||
@@ -194,10 +287,11 @@ internal static class IpgExplorerShellProxy
         return list.ToArray();
     }
 
-    private static (bool Invoked, bool HasAnyIpgVerb) InvokeExplorerDecryptVerb(string filePath, bool allowCanonicalFallback)
+    private static (bool Invoked, bool HasAnyIpgVerb, string? MatchedVerbName) InvokeMatchingExplorerVerb(string filePath)
     {
         var invoked = false;
         var hasAnyIpgVerb = false;
+        string? matchedVerbName = null;
         WithExplorerFolderItem(filePath, item =>
         {
             object? verbs = null;
@@ -219,6 +313,7 @@ internal static class IpgExplorerShellProxy
                             if (!IsDecryptVerbName(name)) continue;
                             InvokeMethod(verb, "DoIt");
                             invoked = true;
+                            matchedVerbName = name;
                             break;
                         }
                         finally { ReleaseCom(verb); }
@@ -226,22 +321,21 @@ internal static class IpgExplorerShellProxy
                 }
             }
             finally { ReleaseCom(verbs); }
-
-            if (!invoked && allowCanonicalFallback)
-            {
-                foreach (var canonical in CanonicalDecryptVerbs)
-                {
-                    try
-                    {
-                        InvokeMethod(item, "InvokeVerbEx", canonical);
-                        invoked = true;
-                        break;
-                    }
-                    catch (Exception e) when (e is COMException or ExternalException or TargetInvocationException) { }
-                }
-            }
         });
-        return (invoked, hasAnyIpgVerb);
+        return (invoked, hasAnyIpgVerb, matchedVerbName);
+    }
+
+    private static bool TryInvokeCanonicalExplorerVerb(string filePath, string canonical)
+    {
+        try
+        {
+            WithExplorerFolderItem(filePath, item => InvokeMethod(item, "InvokeVerbEx", canonical));
+            return true;
+        }
+        catch (Exception e) when (e is COMException or ExternalException or TargetInvocationException or InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     private static void WithExplorerFolderItem(string filePath, Action<object> action)
@@ -302,9 +396,20 @@ internal static class IpgExplorerShellProxy
         }
     }
 
-    internal static bool IsOcularOverlayLocked(string filePath)
+    internal static bool IsOcularOverlayLocked(string filePath) =>
+        CheckOcularOverlay(filePath) == IpgOverlayCheckResult.Locked;
+
+    internal static IpgOverlayCheckResult CheckOcularOverlay(string filePath)
     {
-        foreach (var clsid in OcularOverlayClsids)
+        uint dwAttrib = 0x20;
+        try
+        {
+            dwAttrib = (uint)File.GetAttributes(filePath);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException) { }
+
+        var anyQueried = false;
+        foreach (var clsid in ResolvedOverlayClsids.Value)
         {
             object? obj = null;
             try
@@ -312,43 +417,115 @@ internal static class IpgExplorerShellProxy
                 var type = Type.GetTypeFromCLSID(clsid, throwOnError: false);
                 if (type is null) continue;
                 obj = Activator.CreateInstance(type);
-                if (obj is IShellIconOverlayIdentifier overlay && overlay.IsMemberOf(filePath, 0x20) == 0)
-                    return true;
+                if (obj is IShellIconOverlayIdentifier overlay)
+                {
+                    var hr = overlay.IsMemberOf(filePath, dwAttrib);
+                    anyQueried = true;
+                    if (hr == 0) return IpgOverlayCheckResult.Locked;
+                }
             }
             catch (Exception) { }
             finally { ReleaseCom(obj); }
         }
-        return false;
+        return anyQueried ? IpgOverlayCheckResult.NotLocked : IpgOverlayCheckResult.Unavailable;
     }
 
-    private readonly record struct FileSnapshot(long Length, DateTime LastWriteUtc, byte[] Head);
+    private static Guid[] DiscoverOcularOverlayClsids()
+    {
+        var seen = new HashSet<Guid>();
+        var result = new List<Guid>();
+        foreach (var clsid in DefaultOcularOverlayClsids)
+        {
+            try
+            {
+                using var dllKey = Registry.ClassesRoot.OpenSubKey($@"CLSID\{clsid:B}\InprocServer32");
+                if (dllKey is not null && seen.Add(clsid)) result.Add(clsid);
+            }
+            catch (Exception) { }
+        }
 
-    private static FileSnapshot CaptureFileSnapshot(string filePath)
+        try
+        {
+            using var root = Registry.LocalMachine.OpenSubKey(
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ShellIconOverlayIdentifiers");
+            if (root is not null)
+            {
+                foreach (var subName in root.GetSubKeyNames())
+                {
+                    try
+                    {
+                        using var sub = root.OpenSubKey(subName);
+                        if (sub?.GetValue(null) is not string rawGuid || !Guid.TryParse(rawGuid.Trim(), out var guid))
+                            continue;
+                        if (seen.Contains(guid)) continue;
+
+                        var matchByName =
+                            subName.Contains("Ocular", StringComparison.OrdinalIgnoreCase) ||
+                            subName.Contains("SafeDoc", StringComparison.OrdinalIgnoreCase) ||
+                            subName.Contains("IPGuard", StringComparison.OrdinalIgnoreCase);
+
+                        var matchByDll = false;
+                        if (!matchByName)
+                        {
+                            using var dllKey = Registry.ClassesRoot.OpenSubKey($@"CLSID\{guid:B}\InprocServer32");
+                            if (dllKey?.GetValue(null) is string dllPath)
+                            {
+                                matchByDll =
+                                    dllPath.Contains("sdfileicon", StringComparison.OrdinalIgnoreCase) ||
+                                    dllPath.Contains("tsafedoc", StringComparison.OrdinalIgnoreCase) ||
+                                    dllPath.Contains("ocular", StringComparison.OrdinalIgnoreCase);
+                            }
+                        }
+
+                        if ((matchByName || matchByDll) && seen.Add(guid))
+                            result.Add(guid);
+                    }
+                    catch (Exception) { }
+                }
+            }
+        }
+        catch (Exception) { }
+
+        return result.ToArray();
+    }
+
+    internal static IpgFileSnapshot CaptureFileSnapshot(string filePath)
     {
         try
         {
             var info = new FileInfo(filePath);
+            var length = info.Length;
             var head = new byte[64];
-            var read = 0;
+            var tail = Array.Empty<byte>();
+            var readHead = 0;
             using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
-                read = fs.Read(head, 0, head.Length);
+                readHead = fs.Read(head, 0, head.Length);
+                if (length > head.Length)
+                {
+                    var tailLen = (int)Math.Min(64, length - head.Length);
+                    tail = new byte[tailLen];
+                    fs.Seek(length - tailLen, SeekOrigin.Begin);
+                    var readTail = fs.Read(tail, 0, tailLen);
+                    if (readTail < tailLen) Array.Resize(ref tail, readTail);
+                }
             }
-            if (read < head.Length) Array.Resize(ref head, read);
-            return new FileSnapshot(info.Length, info.LastWriteTimeUtc, head);
+            if (readHead < head.Length) Array.Resize(ref head, readHead);
+            return new IpgFileSnapshot(length, info.LastWriteTimeUtc, head, tail);
         }
         catch (Exception)
         {
-            return new FileSnapshot(-1, DateTime.MinValue, []);
+            return new IpgFileSnapshot(-1, DateTime.MinValue, [], []);
         }
     }
 
-    private static bool SnapshotChanged(FileSnapshot before, FileSnapshot after)
+    internal static bool SnapshotChanged(IpgFileSnapshot before, IpgFileSnapshot after)
     {
         if (before.Length < 0 || after.Length < 0) return false;
         if (before.Length != after.Length) return true;
         if (before.LastWriteUtc != after.LastWriteUtc) return true;
-        return !before.Head.AsSpan().SequenceEqual(after.Head);
+        if (!before.Head.AsSpan().SequenceEqual(after.Head)) return true;
+        return !before.Tail.AsSpan().SequenceEqual(after.Tail);
     }
 
     private static object? InvokeMethod(object target, string name, params object[] args) =>

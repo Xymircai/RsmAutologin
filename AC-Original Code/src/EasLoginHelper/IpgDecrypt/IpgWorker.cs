@@ -16,7 +16,8 @@ internal sealed record IpgWorkerRequest(
     bool IsDirectory = false,
     bool IncludeSubdirectories = true,
     bool Silent = false,
-    DateTime? SinceUtc = null);
+    DateTime? SinceUtc = null,
+    bool PreferExplorerProxy = false);
 
 internal sealed record IpgWorkerReply(
     bool Ok,
@@ -30,7 +31,10 @@ internal sealed record IpgWorkerReply(
     bool? Elevated = null,
     bool? HandlerRegistered = null,
     bool? SdHelperRunning = null,
-    string[]? LoadedIpgModules = null);
+    string[]? LoadedIpgModules = null,
+    IpgFileSnapshot? Snapshot = null,
+    IpgOverlayCheckResult? OverlayState = null,
+    string[]? OverlayClsids = null);
 
 /// <summary>
 /// Runs in the interactive desktop user's unelevated (Medium integrity) session via ExplorerDesktopLaunch,
@@ -64,7 +68,7 @@ internal static class IpgWorker
 
             using var pipe = NamedPipeServerStreamAcl.Create(PipePrefix + token, PipeDirection.InOut, 1,
                 PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 0, 0, security);
-            using (var startup = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            using (var startup = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
             {
                 await pipe.WaitForConnectionAsync(startup.Token).ConfigureAwait(false);
             }
@@ -98,12 +102,20 @@ internal static class IpgWorker
                         Elevated: Diagnostics.IsElevated(),
                         HandlerRegistered: IpgShellDecryptor.IsSafeDocHandlerRegistered(),
                         SdHelperRunning: IpgShellDecryptor.IsSdHelperRunning(),
-                        LoadedIpgModules: IpgDiagnostics.ListLoadedIpgModules());
+                        LoadedIpgModules: IpgDiagnostics.ListLoadedIpgModules(),
+                        OverlayClsids: IpgExplorerShellProxy.ListOverlayHandlerClsids());
 
                 case "explorer-inspect":
                     var explorerInspection = await sta.RunAsync(() =>
                         IpgExplorerShellProxy.InspectFileViaExplorer(request.Path ?? "")).ConfigureAwait(false);
                     return new IpgWorkerReply(true, Inspection: explorerInspection);
+
+                case "snapshot":
+                    var snapPath = request.Path ?? "";
+                    var snapInfo = await sta.RunAsync(() => (
+                        Snapshot: IpgExplorerShellProxy.CaptureFileSnapshot(snapPath),
+                        Overlay: IpgExplorerShellProxy.CheckOcularOverlay(snapPath))).ConfigureAwait(false);
+                    return new IpgWorkerReply(true, Snapshot: snapInfo.Snapshot, OverlayState: snapInfo.Overlay);
 
                 case "exists":
                     var targetPath = request.Path ?? "";
@@ -122,10 +134,16 @@ internal static class IpgWorker
                     return new IpgWorkerReply(true, Inspection: inspection);
 
                 case "decrypt":
-                    // Silent popup/audio suppression is held in the elevated parent process so it has full Win32 access;
-                    // the worker only passes CMIC_MASK_FLAG_NO_UI + SW_HIDE when Silent=true.
+                    // Silent popup/audio suppression and terminal dialog observation live in the elevated parent
+                    // process; never allocate an IpgPopupSuppressor inside the long-lived worker process.
                     var result = await sta.RunAsync(() =>
-                        IpgShellDecryptor.DecryptFile(request.Path ?? "", request.Silent, sharedSilentScope: new IpgSilentDecryptScope(false))).ConfigureAwait(false);
+                        IpgShellDecryptor.DecryptFile(
+                            request.Path ?? "",
+                            request.Silent,
+                            sharedSilentScope: null,
+                            token: CancellationToken.None,
+                            enablePopupObserver: false,
+                            preferExplorerProxy: request.PreferExplorerProxy)).ConfigureAwait(false);
                     return new IpgWorkerReply(true, DecryptResult: result);
 
                 default:
@@ -162,15 +180,18 @@ internal sealed class IpgWorkerClient : IDisposable
             if (_disposed) return null;
             if (_pipe is null && DateTime.UtcNow < _retryAfterUtc) return null;
 
+            var isIdempotent = !string.Equals(request.Kind, "decrypt", StringComparison.Ordinal);
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token, token);
                 deadline.CancelAfter(timeout);
                 var hadExistingPipe = _pipe is not null;
+                var requestSent = false;
                 try
                 {
                     var pipe = _pipe ??= await ConnectAsync(deadline.Token).ConfigureAwait(false);
                     await IpgPipe.WriteAsync(pipe, request, deadline.Token).ConfigureAwait(false);
+                    requestSent = true;
                     var reply = await IpgPipe.ReadAsync<IpgWorkerReply>(pipe, deadline.Token).ConfigureAwait(false);
                     LastError = reply.Ok ? null : reply.Error;
                     return reply;
@@ -186,9 +207,14 @@ internal sealed class IpgWorkerClient : IDisposable
                 {
                     LastError = e.GetType().Name + ": " + e.Message;
                     ResetPipe();
-                    if (attempt == 0 && hadExistingPipe && !token.IsCancellationRequested && !_stopping.IsCancellationRequested)
+                    if (attempt == 0 && (!requestSent || isIdempotent) &&
+                        !token.IsCancellationRequested && !_stopping.IsCancellationRequested)
+                    {
+                        if (!hadExistingPipe)
+                            try { await Task.Delay(150, token).ConfigureAwait(false); } catch (OperationCanceledException) { throw; }
                         continue;
-                    _retryAfterUtc = DateTime.UtcNow.AddSeconds(2);
+                    }
+                    _retryAfterUtc = DateTime.UtcNow.AddMilliseconds(800);
                     return null;
                 }
             }
@@ -368,12 +394,14 @@ internal static class IpgDiagnostics
                 SafeDocDllVersion = dllVersion,
                 SdHelperRunning = IpgShellDecryptor.IsSdHelperRunning(),
                 InProcessLoadedIpgModules = ListLoadedIpgModules(),
+                InProcessOverlayClsids = IpgExplorerShellProxy.ListOverlayHandlerClsids(),
                 WorkerConnected = ping?.Ok == true,
                 WorkerUser = ping?.UserName,
                 WorkerElevated = ping?.Elevated,
                 WorkerHandlerRegistered = ping?.HandlerRegistered,
                 WorkerSdHelperRunning = ping?.SdHelperRunning,
                 WorkerLoadedIpgModules = ping?.LoadedIpgModules,
+                WorkerOverlayClsids = ping?.OverlayClsids,
                 WorkerError = worker.LastError,
                 Probes = sampleProbes
             };
@@ -411,12 +439,12 @@ internal static class IpgDiagnostics
     {
         IpgDetailedInspection? inProc = null;
         IpgDetailedInspection? explorerDirect = null;
-        bool? overlayLocked = null;
+        IpgOverlayCheckResult? overlayState = null;
         var staThread = new Thread(() =>
         {
             inProc = IpgShellDecryptor.InspectFileDetailed(filePath);
             explorerDirect = IpgExplorerShellProxy.InspectFileViaExplorer(filePath);
-            overlayLocked = IpgExplorerShellProxy.IsOcularOverlayLocked(filePath);
+            overlayState = IpgExplorerShellProxy.CheckOcularOverlay(filePath);
         }) { IsBackground = true };
         staThread.SetApartmentState(ApartmentState.STA);
         staThread.Start();
@@ -424,18 +452,23 @@ internal static class IpgDiagnostics
 
         IpgDetailedInspection? viaWorker = null;
         IpgDetailedInspection? viaWorkerExplorer = null;
+        IpgOverlayCheckResult? workerOverlayState = null;
         if (useWorker)
         {
             var reply = await worker.SendAsync(new IpgWorkerRequest("inspect", filePath), TimeSpan.FromSeconds(20)).ConfigureAwait(false);
             viaWorker = reply?.Inspection;
             var expReply = await worker.SendAsync(new IpgWorkerRequest("explorer-inspect", filePath), TimeSpan.FromSeconds(20)).ConfigureAwait(false);
             viaWorkerExplorer = expReply?.Inspection;
+            var snapReply = await worker.SendAsync(new IpgWorkerRequest("snapshot", filePath), TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+            workerOverlayState = snapReply?.OverlayState;
         }
 
         return new
         {
             Label = label,
-            OverlayLocked = overlayLocked,
+            OverlayLocked = overlayState == IpgOverlayCheckResult.Locked,
+            OverlayState = overlayState?.ToString(),
+            WorkerOverlayState = workerOverlayState?.ToString(),
             InProcess = Summarize(inProc),
             InProcessExplorerProxy = Summarize(explorerDirect),
             DesktopWorker = Summarize(viaWorker),
