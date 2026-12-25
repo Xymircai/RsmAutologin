@@ -103,71 +103,8 @@ public sealed class IpgDecryptMonitor : IDisposable
             _ = DecryptTargetsAsync(_store.Current.Targets.ToArray(), fromAutoMonitor: true);
     }
 
-    public async Task RefreshStatusesAsync(IEnumerable<IpgTargetEntry>? subset = null, bool forceFullScan = false)
-    {
-        if (_disposed) return;
-        var targets = ResolveLatestTargets(subset);
-        if (targets.Length == 0)
-        {
-            UpdateIdleStatus();
-            return;
-        }
-
-        OperationScope? op = null;
-        try
-        {
-            op = await BeginOperationScopeAsync();
-            var token = op.Token;
-            targets = ResolveLatestTargets(subset);
-            if (targets.Length == 0)
-            {
-                UpdateIdleStatus();
-                return;
-            }
-            PublishStatus(forceFullScan ? "正在全量扫描路径的 IP-Guard 加密状态..." : "正在增量扫描路径的 IP-Guard 加密状态...", false);
-            var includeSub = _store.Current.IncludeSubdirectories;
-            var totalEncrypted = 0;
-            var totalNoPerm = 0;
-            var ipgMissing = false;
-
-            foreach (var target in targets)
-            {
-                if (token.IsCancellationRequested) break;
-                var status = await InspectTargetAsync(target, includeSub, forceFullScan, token);
-                _targetStatuses[target.Id] = status;
-                TargetStatusUpdated?.Invoke(status);
-                totalEncrypted += status.EncryptedCount;
-                totalNoPerm += status.NoPermissionCount;
-                ipgMissing |= status.IpgMissing;
-            }
-
-            if (token.IsCancellationRequested && !_stopping.IsCancellationRequested)
-                PublishStatus("已手动停止扫描，现在可以添加或移除文件夹。", false);
-            else if (ipgMissing)
-                PublishStatus(IpgUnavailableStatusMessage(), false);
-            else if (totalEncrypted > 0)
-                PublishStatus($"扫描完成：发现 {totalEncrypted} 个可解密文件" + (totalNoPerm > 0 ? $"，{totalNoPerm} 个无解密权限。" : "，点击「全部解密」即可处理。"), false);
-            else if (totalNoPerm > 0)
-                PublishStatus($"扫描完成：发现 {totalNoPerm} 个已加密文件，但本机暂无解密授权。", false);
-            else if (targets.Any(t => _targetStatuses.TryGetValue(t.Id, out var s) && s.StatusText.Contains("资源管理器", StringComparison.Ordinal)))
-                PublishStatus("扫描完成：已通过资源管理器识别 IP-Guard，点击「全部解密」可直接对加密文件执行解密。", false);
-            else if (targets.Any(t => _targetStatuses.TryGetValue(t.Id, out var s) && s.FailedCount > 0))
-                PublishStatus("扫描完成：部分文件检查异常或菜单未响应，可右键文件夹查看明细并点击「全部解密」重试。", false);
-            else if (targets.All(t => _targetStatuses.TryGetValue(t.Id, out var s) && s.StatusText.Contains("无新增", StringComparison.Ordinal)))
-                PublishStatus("增量扫描完成：所选文件夹均无新增或修改的文件，已跳过历史文件。", false);
-            else
-                PublishStatus("扫描完成：当前待查文件均为未加密状态。", false);
-        }
-        catch (OperationCanceledException)
-        {
-            if (!_stopping.IsCancellationRequested)
-                PublishStatus("已手动停止扫描，现在可以添加或移除文件夹。", false);
-        }
-        finally
-        {
-            op?.Dispose();
-        }
-    }
+    public Task RefreshStatusesAsync(IEnumerable<IpgTargetEntry>? subset = null, bool forceFullScan = false) =>
+        DecryptTargetsAsync(subset, fromAutoMonitor: false, forceFullScan: forceFullScan);
 
     public async Task<IpgBatchSummary> DecryptTargetsAsync(IEnumerable<IpgTargetEntry>? subset = null,
         bool fromAutoMonitor = false, bool forceFullScan = false)
@@ -204,7 +141,7 @@ public sealed class IpgDecryptMonitor : IDisposable
             var silent = _store.Current.SilentDecrypt;
 
             if (!fromAutoMonitor)
-                PublishStatus(forceFullScan ? "正在全量扫描并解密指定文件夹..." : "正在检查新增/修改文件并执行解密...", false);
+                PublishStatus(forceFullScan ? "正在全量扫描并即时解密指定文件夹..." : "正在增量扫描并即时解密新增/修改文件...", false);
 
             foreach (var target in targets)
             {
@@ -273,139 +210,16 @@ public sealed class IpgDecryptMonitor : IDisposable
         !cancelled && !ipgMissing && unconfirmed == 0 && failed == 0 &&
         ipgMissingCount == 0 && skippedByCooldown == 0 && missingCount == 0;
 
-    private async Task<IpgTargetStatus> InspectTargetAsync(IpgTargetEntry target, bool includeSub, bool forceFullScan, CancellationToken token)
+    internal static string FormatLiveProgressText(bool incremental, int checkedCount, int? knownTotal,
+        int decrypted, int skippedHistorical)
     {
-        if (token.IsCancellationRequested)
-            return new IpgTargetStatus(target.Id, "已停止", 0, 0, false, false);
-
-        if (!await CheckTargetExistsAsync(target, token))
-            return new IpgTargetStatus(target.Id, target.IsDirectory ? "文件夹不存在" : "文件不存在", 0, 0, true, false);
-
-        if (!target.IsDirectory)
-        {
-            var inspection = await InspectFileAsync(target.Path, token);
-            return new IpgTargetStatus(target.Id, inspection.Detail,
-                inspection.State == IpgFileState.EncryptedCanDecrypt ? 1 : 0,
-                inspection.State == IpgFileState.EncryptedNoPermission ? 1 : 0,
-                inspection.State == IpgFileState.Missing,
-                inspection.State == IpgFileState.IpgNotInstalled);
-        }
-
-        var scanStartedUtc = DateTime.UtcNow;
-        var sinceUtc = forceFullScan ? null : target.LastScannedUtc;
-        TargetStatusUpdated?.Invoke(new IpgTargetStatus(target.Id, sinceUtc.HasValue ? "正在增量扫描..." : "正在全量枚举文件...", 0, 0, false, false));
-        var enumResult = await EnumerateTargetFilesAsync(target, includeSub, sinceUtc, token);
-        if (token.IsCancellationRequested)
-            return new IpgTargetStatus(target.Id, "已停止", 0, 0, false, false);
-
-        var files = enumResult.Files;
-        var hasPendingRetries = _targetFailedFiles.TryGetValue(target.Id, out var prevFails) &&
-            prevFails.Any(r => IsRetryableFailureCategory(r.Category));
-        if (files.Length == 0)
-        {
-            if (enumResult.IncrementalApplied && enumResult.SkippedHistoricalCount > 0)
-            {
-                if (!hasPendingRetries)
-                    _store.UpdateTargetWatermark(target.Id, scanStartedUtc);
-                return new IpgTargetStatus(target.Id, $"无新增/更新（跳过 {enumResult.SkippedHistoricalCount} 历史文件）", 0, 0, false, false,
-                    prevFails?.Length ?? 0);
-            }
-            return new IpgTargetStatus(target.Id, "空文件夹", 0, 0, false, false);
-        }
-
-        var clientPresent = IpgShellDecryptor.IsIpgClientPresent();
-        var encrypted = 0;
-        var noPerm = 0;
-        var explorerReady = 0;
-        var ipgDetected = 0;
-        var ipgMissingCount = 0;
-        var checkedCount = 0;
-        var failedRecords = new List<IpgFailedFileRecord>();
-        var pendingDecryptPaths = new List<string>();
-        var lastProgressTick = Environment.TickCount64;
-
-        foreach (var file in files)
-        {
-            if (token.IsCancellationRequested) break;
-            var inspection = await InspectFileAsync(file, token);
-            checkedCount++;
-            if (inspection.State == IpgFileState.IpgNotInstalled)
-            {
-                ipgMissingCount++;
-                if (clientPresent && failedRecords.Count < 500)
-                    failedRecords.Add(new IpgFailedFileRecord(file, "菜单未响应", inspection.Detail, DateTime.UtcNow));
-                if (!clientPresent && ipgDetected == 0 && ipgMissingCount >= 3)
-                    return new IpgTargetStatus(target.Id, "未检测到 IP-Guard", 0, 0, false, true);
-            }
-            else if (inspection.State == IpgFileState.Error)
-            {
-                if (failedRecords.Count < 500)
-                    failedRecords.Add(new IpgFailedFileRecord(file, "检查失败", inspection.Detail, DateTime.UtcNow));
-            }
-            else if (inspection.State is IpgFileState.NotEncrypted or IpgFileState.EncryptedCanDecrypt or IpgFileState.EncryptedNoPermission or IpgFileState.ExplorerProxyReady)
-            {
-                ipgDetected++;
-                if (inspection.State == IpgFileState.EncryptedCanDecrypt)
-                {
-                    encrypted++;
-                    if (pendingDecryptPaths.Count < 2000) pendingDecryptPaths.Add(file);
-                }
-                else if (inspection.State == IpgFileState.EncryptedNoPermission)
-                {
-                    noPerm++;
-                    if (failedRecords.Count < 500)
-                        failedRecords.Add(new IpgFailedFileRecord(file, "无解密权限", inspection.Detail, DateTime.UtcNow));
-                }
-                else if (inspection.State == IpgFileState.ExplorerProxyReady)
-                {
-                    explorerReady++;
-                    if (pendingDecryptPaths.Count < 2000) pendingDecryptPaths.Add(file);
-                }
-            }
-
-            var now = Environment.TickCount64;
-            if (now - lastProgressTick >= 350)
-            {
-                lastProgressTick = now;
-                var modeLabel = enumResult.IncrementalApplied ? "增量扫描中" : "扫描中";
-                var progressText = $"{modeLabel} ({checkedCount}/{files.Length})";
-                TargetStatusUpdated?.Invoke(new IpgTargetStatus(target.Id, progressText, encrypted, noPerm, false, false));
-                var label = Path.GetFileName(target.Path);
-                if (string.IsNullOrEmpty(label)) label = target.Path;
-                PublishStatus($"正在{modeLabel}「{label}」：{checkedCount}/{files.Length} 个文件（可随时点「停止扫描」）...", false);
-            }
-        }
-
-        if (token.IsCancellationRequested)
-        {
-            if (failedRecords.Count > 0) _targetFailedFiles[target.Id] = failedRecords.ToArray();
-            if (pendingDecryptPaths.Count > 0) _targetPendingFiles[target.Id] = pendingDecryptPaths.ToArray();
-            return new IpgTargetStatus(target.Id, $"已停止（已扫 {checkedCount}/{files.Length}）", encrypted, noPerm, false, false, failedRecords.Count);
-        }
-
-        _targetFailedFiles[target.Id] = failedRecords.ToArray();
-        _targetPendingFiles[target.Id] = pendingDecryptPaths.ToArray();
-
-        if (ipgDetected == 0 && ipgMissingCount > 0)
-            return new IpgTargetStatus(target.Id, clientPresent ? "IP-Guard 菜单不可用" : "未检测到 IP-Guard", 0, 0, false, true, failedRecords.Count);
-
-        // Only advance the watermark during read-only inspection if every file was cleanly confirmed unencrypted.
-        if (ShouldAdvanceWatermarkAfterInspect(encrypted, noPerm, explorerReady, failedRecords.Count, ipgMissingCount))
-            _store.UpdateTargetWatermark(target.Id, scanStartedUtc);
-
-        var prefix = enumResult.IncrementalApplied ? "增量" : "";
-        var text = encrypted > 0
-            ? (noPerm > 0 ? $"{prefix}可解密 {encrypted} / 无权限 {noPerm}" : $"{prefix}含 {encrypted} 个加密文件")
-            : noPerm > 0
-                ? $"{prefix}含 {noPerm} 个无权限加密文件"
-                : explorerReady > 0
-                    ? $"待解密 {explorerReady} 个（资源管理器识别）"
-                    : failedRecords.Count > 0
-                        ? $"{prefix}检查异常 {failedRecords.Count} 个（右键可查看）"
-                        : enumResult.IncrementalApplied
-                            ? $"新增 {files.Length} 个均未加密（跳过 {enumResult.SkippedHistoricalCount} 历史）"
-                            : $"共 {files.Length} 个文件（未加密）";
-        return new IpgTargetStatus(target.Id, text, encrypted, noPerm, false, false, failedRecords.Count);
+        var modeLabel = incremental ? "增量扫描并解密" : "扫描并解密";
+        if (checkedCount == 0 && skippedHistorical > 0)
+            return $"{modeLabel}（已跳过 {skippedHistorical} 历史）";
+        var countPart = knownTotal is { } total ? $"{checkedCount}/{total}" : $"已查 {checkedCount}";
+        return decrypted > 0
+            ? $"{modeLabel}（{countPart}，已解密 {decrypted}）"
+            : $"{modeLabel}（{countPart}）";
     }
 
     private async Task<(IpgTargetStatus Status, int TotalFiles, int SkippedHistorical, int Decrypted, int Already, int NoPerm, int Unconfirmed, int Failed, bool IpgMissing)>
@@ -419,19 +233,14 @@ public sealed class IpgDecryptMonitor : IDisposable
 
         var scanStartedUtc = DateTime.UtcNow;
         var sinceUtc = forceFullScan ? null : target.LastScannedUtc;
-        TargetStatusUpdated?.Invoke(new IpgTargetStatus(target.Id, sinceUtc.HasValue ? "正在增量扫描..." : "正在全量枚举文件...", 0, 0, false, false));
-        var enumResult = await EnumerateTargetFilesAsync(target, includeSub, sinceUtc, token);
-        if (token.IsCancellationRequested)
-            return (new IpgTargetStatus(target.Id, "已停止", 0, 0, false, false), 0, 0, 0, 0, 0, 0, 0, false);
+        var incrementalApplied = sinceUtc.HasValue;
+        TargetStatusUpdated?.Invoke(new IpgTargetStatus(target.Id, incrementalApplied ? "正在增量扫描并解密..." : "正在全量扫描并解密...", 0, 0, false, false));
 
-        var enumeratedSet = new HashSet<string>(enumResult.Files, StringComparer.OrdinalIgnoreCase);
         var extraFiles = new List<string>();
         var existingFailureByPath = new Dictionary<string, IpgFailedFileRecord>(StringComparer.OrdinalIgnoreCase);
 
         if (_targetPendingFiles.TryGetValue(target.Id, out var pendingFiles) && pendingFiles.Length > 0)
-        {
             extraFiles.AddRange(pendingFiles);
-        }
 
         if (_targetFailedFiles.TryGetValue(target.Id, out var previousFailures))
         {
@@ -445,52 +254,61 @@ public sealed class IpgDecryptMonitor : IDisposable
 
         // Only pre-filter retry/pending files with local File.Exists when not using the desktop worker;
         // elevated File.Exists returns false for user-mapped network drives.
-        IEnumerable<string> candidateExtras = _worker.CanUseDesktopWorker
-            ? extraFiles
-            : extraFiles.Where(File.Exists);
-
-        var files = enumResult.Files.Concat(candidateExtras).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (files.Length == 0)
-        {
-            _targetFailedFiles[target.Id] = [];
-            _targetPendingFiles[target.Id] = [];
-            if (enumResult.IncrementalApplied && enumResult.SkippedHistoricalCount > 0)
-            {
-                _store.UpdateTargetWatermark(target.Id, scanStartedUtc);
-                var skipStatus = new IpgTargetStatus(target.Id, $"无新增/更新（跳过 {enumResult.SkippedHistoricalCount} 历史文件）", 0, 0, false, false);
-                return (skipStatus, 0, enumResult.SkippedHistoricalCount, 0, 0, 0, 0, 0, false);
-            }
-            return (new IpgTargetStatus(target.Id, "空文件夹", 0, 0, false, false), 0, 0, 0, 0, 0, 0, 0, false);
-        }
+        var initialRetryFiles = (_worker.CanUseDesktopWorker ? extraFiles : extraFiles.Where(File.Exists))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
         var clientPresent = IpgShellDecryptor.IsIpgClientPresent();
         int decrypted = 0, already = 0, noPerm = 0, unconfirmed = 0, failed = 0, ipgMissingCount = 0,
-            skippedByCooldown = 0, missingCount = 0, checkedCount = 0;
+            skippedByCooldown = 0, missingCount = 0, checkedCount = 0, totalFiles = 0, skippedHistorical = 0;
         var failedRecords = new List<IpgFailedFileRecord>();
         var remainingPending = new List<string>();
+        var processedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var ipgMissing = false;
         var lastProgressTick = Environment.TickCount64;
+        var targetLabel = Path.GetFileName(target.Path);
+        if (string.IsNullOrEmpty(targetLabel)) targetLabel = target.Path;
 
-        IpgSilentTrace.Write($"=== ProcessTarget start (version={Branding.FileVersion}, elevated={Diagnostics.IsElevated()}, files={files.Length}, skippedHistorical={enumResult.SkippedHistoricalCount}, incremental={enumResult.IncrementalApplied}, silent={silent}, auto={fromAutoMonitor}, useWorker={_worker.CanUseDesktopWorker}) ===");
-        using var silentScope = new IpgSilentDecryptScope(silent);
-        foreach (var file in files)
+        void PublishLiveProgress(int? knownTotal, bool force)
         {
-            if (token.IsCancellationRequested) break;
+            var now = Environment.TickCount64;
+            if (!force && now - lastProgressTick < 300) return;
+            lastProgressTick = now;
+            var progressText = FormatLiveProgressText(incrementalApplied, checkedCount, knownTotal, decrypted, skippedHistorical);
+            TargetStatusUpdated?.Invoke(new IpgTargetStatus(target.Id, progressText, 0, noPerm, false, false, failedRecords.Count));
+            if (!fromAutoMonitor)
+            {
+                var statusCount = knownTotal is { } total ? $"{checkedCount}/{total} 个文件" : $"已查 {checkedCount} 个文件";
+                var decPart = decrypted > 0 ? $"，已即时解密 {decrypted} 个" : "";
+                PublishStatus($"正在{(incrementalApplied ? "增量" : "")}扫描并解密「{targetLabel}」：{statusCount}{decPart}（可随时点「停止扫描」）...", false);
+            }
+        }
+
+        IpgSilentTrace.Write($"=== ProcessTarget stream start (version={Branding.Version}, elevated={Diagnostics.IsElevated()}, retrySeed={initialRetryFiles.Length}, incremental={incrementalApplied}, silent={silent}, auto={fromAutoMonitor}, useWorker={_worker.CanUseDesktopWorker}) ===");
+        using var silentScope = new IpgSilentDecryptScope(silent);
+
+        async Task ProcessSingleFileAsync(string file, bool fromEnumeration, int? knownTotal)
+        {
+            if (!processedSet.Add(file)) return;
+            totalFiles++;
+
             if (fromAutoMonitor && ShouldSkipCooldown(file))
             {
                 skippedByCooldown++;
                 if (existingFailureByPath.TryGetValue(file, out var prevRecord) && failedRecords.Count < 500)
                     failedRecords.Add(prevRecord);
                 if (remainingPending.Count < 2000) remainingPending.Add(file);
-                continue;
+                return;
             }
 
             var result = await DecryptFileAsync(file, silent, silentScope, token);
             checkedCount++;
+            var importantEvent = false;
             switch (result.Outcome)
             {
                 case IpgDecryptOutcome.Decrypted:
                     decrypted++;
+                    importantEvent = true;
                     _cooldowns.TryRemove(file, out _);
                     MarkSelfDecrypted(file);
                     break;
@@ -500,12 +318,14 @@ public sealed class IpgDecryptMonitor : IDisposable
                     break;
                 case IpgDecryptOutcome.NoPermission:
                     noPerm++;
+                    importantEvent = true;
                     if (failedRecords.Count < 500)
                         failedRecords.Add(new IpgFailedFileRecord(file, "无解密权限", result.Detail, DateTime.UtcNow));
                     RecordCooldown(file);
                     break;
                 case IpgDecryptOutcome.Unconfirmed:
                     unconfirmed++;
+                    importantEvent = true;
                     if (failedRecords.Count < 500)
                         failedRecords.Add(new IpgFailedFileRecord(file, "待确认", result.Detail, DateTime.UtcNow));
                     if (remainingPending.Count < 2000) remainingPending.Add(file);
@@ -520,33 +340,150 @@ public sealed class IpgDecryptMonitor : IDisposable
                         ipgMissing = true;
                     break;
                 case IpgDecryptOutcome.Missing:
-                    if (enumeratedSet.Contains(file))
+                    if (fromEnumeration)
                         missingCount++;
                     break;
                 case IpgDecryptOutcome.Failed:
                     failed++;
+                    importantEvent = true;
                     if (failedRecords.Count < 500)
                         failedRecords.Add(new IpgFailedFileRecord(file, "解密失败", result.Detail, DateTime.UtcNow));
                     if (remainingPending.Count < 2000) remainingPending.Add(file);
                     RecordCooldown(file);
                     break;
             }
-            if (ipgMissing) break;
 
-            var now = Environment.TickCount64;
-            if (now - lastProgressTick >= 350)
+            if (!ipgMissing)
+                PublishLiveProgress(knownTotal, force: importantEvent);
+        }
+
+        async Task DrainInterleavedAutoFilesAsync()
+        {
+            if (_store.Current.AutoDecryptEnabled && !_paused && !_pendingFiles.IsEmpty && !token.IsCancellationRequested)
+                await DrainReadyAutoFilesCoreAsync(silentScope, silent, activeTargetId: target.Id, token);
+        }
+
+        // 1. Immediately process previously failed/pending files for this target first.
+        foreach (var retryFile in initialRetryFiles)
+        {
+            if (token.IsCancellationRequested || ipgMissing) break;
+            await DrainInterleavedAutoFilesAsync();
+            await ProcessSingleFileAsync(retryFile, fromEnumeration: false, knownTotal: null);
+        }
+
+        // 2. Stream directory files in small batches and decrypt each encrypted file immediately on discovery.
+        if (!token.IsCancellationRequested && !ipgMissing)
+        {
+            var streamedViaWorker = false;
+            if (_worker.CanUseDesktopWorker)
             {
-                lastProgressTick = now;
-                var modeLabel = enumResult.IncrementalApplied ? "增量处理中" : "处理中";
-                var progressText = $"{modeLabel} ({checkedCount}/{files.Length})";
-                TargetStatusUpdated?.Invoke(new IpgTargetStatus(target.Id, progressText, 0, noPerm, false, false));
-                if (!fromAutoMonitor)
+                string? cursorId = null;
+                try
                 {
-                    var label = Path.GetFileName(target.Path);
-                    if (string.IsNullOrEmpty(label)) label = target.Path;
-                    PublishStatus($"正在{modeLabel}「{label}」：{checkedCount}/{files.Length} 个文件（可随时点「停止扫描」）...", false);
+                    var startReply = await _worker.SendAsync(
+                        new IpgWorkerRequest("enum-start", target.Path, target.IsDirectory, includeSub, SinceUtc: sinceUtc, BatchSize: 24),
+                        TimeSpan.FromSeconds(30), token);
+                    if (startReply is { Ok: true, Files: { } firstFiles })
+                    {
+                        streamedViaWorker = true;
+                        var batchFiles = firstFiles;
+                        skippedHistorical += startReply.SkippedHistoricalCount;
+                        var hasMore = startReply.HasMore;
+                        cursorId = startReply.CursorId;
+
+                        while (!token.IsCancellationRequested && !ipgMissing)
+                        {
+                            if (batchFiles.Length == 0 && skippedHistorical > 0)
+                                PublishLiveProgress(knownTotal: null, force: false);
+
+                            var batchKnownTotal = !hasMore ? processedSet.Count + batchFiles.Count(f => !processedSet.Contains(f)) : (int?)null;
+                            foreach (var file in batchFiles)
+                            {
+                                if (token.IsCancellationRequested || ipgMissing) break;
+                                await DrainInterleavedAutoFilesAsync();
+                                await ProcessSingleFileAsync(file, fromEnumeration: true, knownTotal: batchKnownTotal);
+                            }
+
+                            if (!hasMore || string.IsNullOrEmpty(cursorId) || token.IsCancellationRequested || ipgMissing)
+                                break;
+
+                            var nextReply = await _worker.SendAsync(
+                                new IpgWorkerRequest("enum-next", CursorId: cursorId, BatchSize: 24),
+                                TimeSpan.FromSeconds(30), token);
+                            if (nextReply is not { Ok: true, Files: { } nextFiles })
+                            {
+                                // Worker restarted or cursor expired mid-stream; finish via fallback enumeration
+                                // (already processed files are skipped via processedSet).
+                                cursorId = null;
+                                var fallbackEnum = await EnumerateTargetFilesAsync(target, includeSub, sinceUtc, token);
+                                if (token.IsCancellationRequested) break;
+                                skippedHistorical = Math.Max(skippedHistorical, fallbackEnum.SkippedHistoricalCount);
+                                var remaining = fallbackEnum.Files.Where(f => !processedSet.Contains(f)).ToArray();
+                                var fallbackTotal = processedSet.Count + remaining.Length;
+                                foreach (var file in remaining)
+                                {
+                                    if (token.IsCancellationRequested || ipgMissing) break;
+                                    await DrainInterleavedAutoFilesAsync();
+                                    await ProcessSingleFileAsync(file, fromEnumeration: true, knownTotal: fallbackTotal);
+                                }
+                                break;
+                            }
+
+                            batchFiles = nextFiles;
+                            skippedHistorical += nextReply.SkippedHistoricalCount;
+                            hasMore = nextReply.HasMore;
+                            cursorId = nextReply.CursorId;
+                        }
+                    }
+                }
+                finally
+                {
+                    if (!string.IsNullOrEmpty(cursorId))
+                    {
+                        try
+                        {
+                            await _worker.SendAsync(new IpgWorkerRequest("enum-close", CursorId: cursorId),
+                                TimeSpan.FromSeconds(3), CancellationToken.None);
+                        }
+                        catch (Exception) { }
+                    }
                 }
             }
+
+            if (!streamedViaWorker && !token.IsCancellationRequested && !ipgMissing)
+            {
+                using var localSession = new IpgFileEnumerationSession(target, includeSub, sinceUtc);
+                while (!token.IsCancellationRequested && !ipgMissing)
+                {
+                    var batch = await _sta.RunAsync(() => localSession.ReadNextBatch(24, 1000, token), token);
+                    skippedHistorical += batch.SkippedHistoricalDelta;
+                    if (batch.Files.Length == 0 && skippedHistorical > 0)
+                        PublishLiveProgress(knownTotal: null, force: false);
+
+                    var batchKnownTotal = !batch.HasMore ? processedSet.Count + batch.Files.Count(f => !processedSet.Contains(f)) : (int?)null;
+                    foreach (var file in batch.Files)
+                    {
+                        if (token.IsCancellationRequested || ipgMissing) break;
+                        await DrainInterleavedAutoFilesAsync();
+                        await ProcessSingleFileAsync(file, fromEnumeration: true, knownTotal: batchKnownTotal);
+                    }
+
+                    if (!batch.HasMore) break;
+                }
+            }
+        }
+
+        if (totalFiles == 0 && !token.IsCancellationRequested && !ipgMissing)
+        {
+            _targetFailedFiles[target.Id] = [];
+            _targetPendingFiles[target.Id] = [];
+            if (incrementalApplied && skippedHistorical > 0)
+            {
+                _store.UpdateTargetWatermark(target.Id, scanStartedUtc);
+                var skipStatus = new IpgTargetStatus(target.Id, $"无新增/更新（跳过 {skippedHistorical} 历史文件）", 0, 0, false, false);
+                return (skipStatus, 0, skippedHistorical, 0, 0, 0, 0, 0, false);
+            }
+            return (new IpgTargetStatus(target.Id, "空文件夹", 0, 0, false, false), 0, 0, 0, 0, 0, 0, 0, false);
         }
 
         if (!ipgMissing && !token.IsCancellationRequested && decrypted == 0 && already == 0 && noPerm == 0 && unconfirmed == 0 && failed == 0 && ipgMissingCount > 0)
@@ -558,18 +495,19 @@ public sealed class IpgDecryptMonitor : IDisposable
             _store.UpdateTargetWatermark(target.Id, scanStartedUtc);
 
         IpgSilentTrace.WriteScoped(silentScope.Clock, "Target",
-            $"ProcessTarget end decrypted={decrypted} already={already} noPerm={noPerm} unconfirmed={unconfirmed} " +
-            $"failed={failed} ipgMissingCount={ipgMissingCount} skippedCooldown={skippedByCooldown} missing={missingCount} watermarkAdvanced={watermarkAdvanced}");
+            $"ProcessTarget end total={totalFiles} skippedHistorical={skippedHistorical} decrypted={decrypted} already={already} " +
+            $"noPerm={noPerm} unconfirmed={unconfirmed} failed={failed} ipgMissingCount={ipgMissingCount} " +
+            $"skippedCooldown={skippedByCooldown} missing={missingCount} watermarkAdvanced={watermarkAdvanced}");
 
         string statusText;
         if (token.IsCancellationRequested)
-            statusText = decrypted > 0 ? $"已停止（已解密 {decrypted}）" : $"已停止（已查 {checkedCount}/{files.Length}）";
+            statusText = decrypted > 0 ? $"已停止（已查 {checkedCount}，已解密 {decrypted}）" : $"已停止（已查 {checkedCount}）";
         else if (ipgMissing) statusText = clientPresent ? "IP-Guard 菜单不可用" : "未检测到 IP-Guard";
         else
         {
             var baselineTag = $"上次扫描时间：{(watermarkAdvanced ? scanStartedUtc : (target.LastScannedUtc ?? scanStartedUtc)).ToLocalTime():HH:mm}";
             var parts = new List<string>();
-            if (decrypted > 0) parts.Add(enumResult.IncrementalApplied ? $"增量已解密 {decrypted}" : $"已解密 {decrypted}");
+            if (decrypted > 0) parts.Add(incrementalApplied ? $"增量已解密 {decrypted}" : $"已解密 {decrypted}");
             if (noPerm > 0) parts.Add($"无权限 {noPerm}");
             if (unconfirmed > 0) parts.Add($"待确认 {unconfirmed}");
             if (failed > 0) parts.Add($"失败 {failed}");
@@ -579,13 +517,13 @@ public sealed class IpgDecryptMonitor : IDisposable
                 parts.Add(baselineTag);
                 statusText = string.Join("，", parts);
             }
-            else if (enumResult.IncrementalApplied)
+            else if (incrementalApplied)
             {
-                statusText = $"新增 {files.Length} 个未加密（跳过 {enumResult.SkippedHistoricalCount} 历史，{baselineTag}）";
+                statusText = $"新增 {totalFiles} 个未加密（跳过 {skippedHistorical} 历史，{baselineTag}）";
             }
             else
             {
-                statusText = $"共 {files.Length} 个文件未加密（{baselineTag}）";
+                statusText = $"共 {totalFiles} 个文件未加密（{baselineTag}）";
             }
         }
 
@@ -595,7 +533,7 @@ public sealed class IpgDecryptMonitor : IDisposable
             _targetPendingFiles[target.Id] = remainingPending.ToArray();
 
         var status = new IpgTargetStatus(target.Id, statusText, 0, noPerm, false, ipgMissing, failedRecords.Count);
-        return (status, files.Length, enumResult.SkippedHistoricalCount, decrypted, already, noPerm, unconfirmed, failed, ipgMissing);
+        return (status, totalFiles, skippedHistorical, decrypted, already, noPerm, unconfirmed, failed, ipgMissing);
     }
 
     private async Task<bool> CheckTargetExistsAsync(IpgTargetEntry target, CancellationToken token)
@@ -998,133 +936,9 @@ public sealed class IpgDecryptMonitor : IDisposable
             }
             gateHeld = true;
 
-            var ready = new List<string>();
-            var cutoff = DateTime.UtcNow - TimeSpan.FromMilliseconds(500);
-            foreach (var pair in _pendingFiles.ToArray())
-            {
-                if (pair.Value <= cutoff && _pendingFiles.TryRemove(pair.Key, out _))
-                    ready.Add(pair.Key);
-            }
-
-            if (ready.Count == 0)
-            {
-                if (!_pendingFiles.IsEmpty)
-                    try { _debounceTimer.Change(DebounceDelay, Timeout.InfiniteTimeSpan); } catch (ObjectDisposedException) { }
-                return;
-            }
-
-            var decrypted = 0;
-            var ipgMissing = false;
-            var deferredLocked = false;
             var silent = _store.Current.SilentDecrypt;
-            var affectedTargetIds = new HashSet<Guid>();
-            var decryptedTargetIds = new HashSet<Guid>();
-            var targets = _store.Current.Targets.ToArray();
-
-            IpgSilentTrace.Write($"=== AutoMonitor drain start (version={Branding.FileVersion}, elevated={Diagnostics.IsElevated()}, ready={ready.Count}, silent={silent}, useWorker={_worker.CanUseDesktopWorker}) ===");
             using var silentScope = new IpgSilentDecryptScope(silent);
-            foreach (var file in ready)
-            {
-                if (_stopping.IsCancellationRequested || _paused || !_store.Current.AutoDecryptEnabled) break;
-                if (ShouldSkipCooldown(file)) continue;
-
-                // If a newly created/saved file is still being written by another application (download/copy/Office save),
-                // defer briefly instead of failing and triggering the 60s cooldown.
-                if (IsFileWriteLocked(file))
-                {
-                    var retries = _pendingFileRetries.AddOrUpdate(file, 1, (_, c) => c + 1);
-                    if (retries <= 10)
-                    {
-                        _pendingFiles[file] = DateTime.UtcNow.AddMilliseconds(1500);
-                        deferredLocked = true;
-                        continue;
-                    }
-                }
-                _pendingFileRetries.TryRemove(file, out _);
-
-                var result = await DecryptFileAsync(file, silent, silentScope, _stopping.Token);
-                if (result.Outcome is IpgDecryptOutcome.Decrypted or IpgDecryptOutcome.AlreadyDecrypted)
-                {
-                    if (result.Outcome == IpgDecryptOutcome.Decrypted)
-                    {
-                        decrypted++;
-                        MarkSelfDecrypted(file);
-                    }
-                    _cooldowns.TryRemove(file, out _);
-                    foreach (var target in targets)
-                    {
-                        if (!TargetOwnsFile(target, file)) continue;
-                        affectedTargetIds.Add(target.Id);
-                        if (result.Outcome == IpgDecryptOutcome.Decrypted) decryptedTargetIds.Add(target.Id);
-                        RemoveFailedFile(target.Id, file);
-                    }
-                }
-                else if (result.Outcome is IpgDecryptOutcome.NoPermission or IpgDecryptOutcome.Unconfirmed or IpgDecryptOutcome.Failed)
-                {
-                    RecordCooldown(file);
-                    var category = result.Outcome switch
-                    {
-                        IpgDecryptOutcome.NoPermission => "无解密权限",
-                        IpgDecryptOutcome.Unconfirmed => "待确认",
-                        _ => "解密失败"
-                    };
-                    var record = new IpgFailedFileRecord(file, category, result.Detail, DateTime.UtcNow);
-                    foreach (var target in targets)
-                    {
-                        if (!TargetOwnsFile(target, file)) continue;
-                        var count = UpsertFailedFile(target.Id, record);
-                        var updatedStatus = new IpgTargetStatus(target.Id, $"后台异常 {count} 个（右键可查看）", 0, 0, false, false, count);
-                        _targetStatuses[target.Id] = updatedStatus;
-                        TargetStatusUpdated?.Invoke(updatedStatus);
-                    }
-                }
-                else if (result.Outcome == IpgDecryptOutcome.IpgNotInstalled)
-                {
-                    if (IpgShellDecryptor.IsIpgClientPresent())
-                    {
-                        var record = new IpgFailedFileRecord(file, "菜单未响应", result.Detail, DateTime.UtcNow);
-                        foreach (var target in targets)
-                        {
-                            if (!TargetOwnsFile(target, file)) continue;
-                            var count = UpsertFailedFile(target.Id, record);
-                            var updatedStatus = new IpgTargetStatus(target.Id, $"后台异常 {count} 个（右键可查看）", 0, 0, false, false, count);
-                            _targetStatuses[target.Id] = updatedStatus;
-                            TargetStatusUpdated?.Invoke(updatedStatus);
-                        }
-                    }
-                    else
-                    {
-                        ipgMissing = true;
-                        break;
-                    }
-                }
-            }
-
-            if (ipgMissing)
-            {
-                PublishStatus("后台监控：" + IpgUnavailableStatusMessage(), false);
-            }
-            else if (affectedTargetIds.Count > 0)
-            {
-                if (decrypted > 0) PublishStatus($"后台监控已自动解密 {decrypted} 个新增/更新文件。", !silent);
-                foreach (var target in targets.Where(t => affectedTargetIds.Contains(t.Id)))
-                {
-                    // Never advance directory-wide LastScannedUtc from partial FileSystemWatcher batches;
-                    // doing so would hide older unprocessed or buffer-dropped encrypted files from incremental scans.
-                    var wasDecrypted = decryptedTargetIds.Contains(target.Id);
-                    var remaining = GetFailedFiles(target.Id).Count;
-                    var text = remaining > 0
-                        ? $"后台异常 {remaining} 个（右键可查看）"
-                        : wasDecrypted
-                            ? (target.LastScannedUtc is { } last
-                                ? $"后台已自动解密（上次扫描时间：{last.ToLocalTime():HH:mm}）"
-                                : "后台已自动解密")
-                            : "后台检查完成（无需解密）";
-                    var updatedStatus = new IpgTargetStatus(target.Id, text, 0, 0, false, false, remaining);
-                    _targetStatuses[target.Id] = updatedStatus;
-                    TargetStatusUpdated?.Invoke(updatedStatus);
-                }
-            }
+            var deferredLocked = await DrainReadyAutoFilesCoreAsync(silentScope, silent, activeTargetId: null, _stopping.Token);
 
             if (!_pendingFiles.IsEmpty && !_disposed)
             {
@@ -1141,6 +955,144 @@ public sealed class IpgDecryptMonitor : IDisposable
             }
             Interlocked.Exchange(ref _autoDrainRunning, 0);
         }
+    }
+
+    private async Task<bool> DrainReadyAutoFilesCoreAsync(IpgSilentDecryptScope silentScope, bool silent,
+        Guid? activeTargetId, CancellationToken token)
+    {
+        if (_pendingFiles.IsEmpty || _disposed || _paused || !_store.Current.AutoDecryptEnabled)
+            return false;
+
+        var ready = new List<string>();
+        var cutoff = DateTime.UtcNow - TimeSpan.FromMilliseconds(500);
+        foreach (var pair in _pendingFiles.ToArray())
+        {
+            if (pair.Value <= cutoff && _pendingFiles.TryRemove(pair.Key, out _))
+                ready.Add(pair.Key);
+        }
+
+        if (ready.Count == 0) return false;
+
+        var decrypted = 0;
+        var ipgMissing = false;
+        var deferredLocked = false;
+        var affectedTargetIds = new HashSet<Guid>();
+        var decryptedTargetIds = new HashSet<Guid>();
+        var targets = _store.Current.Targets.ToArray();
+
+        IpgSilentTrace.Write($"=== AutoMonitor drain start (version={Branding.Version}, elevated={Diagnostics.IsElevated()}, ready={ready.Count}, silent={silent}, interleaved={activeTargetId.HasValue}, useWorker={_worker.CanUseDesktopWorker}) ===");
+        foreach (var file in ready)
+        {
+            if (token.IsCancellationRequested || _stopping.IsCancellationRequested || _paused || !_store.Current.AutoDecryptEnabled) break;
+            if (ShouldSkipCooldown(file)) continue;
+
+            // If a newly created/saved file is still being written by another application (download/copy/Office save),
+            // defer briefly instead of failing and triggering the 60s cooldown.
+            if (IsFileWriteLocked(file))
+            {
+                var retries = _pendingFileRetries.AddOrUpdate(file, 1, (_, c) => c + 1);
+                if (retries <= 10)
+                {
+                    _pendingFiles[file] = DateTime.UtcNow.AddMilliseconds(1500);
+                    deferredLocked = true;
+                    continue;
+                }
+            }
+            _pendingFileRetries.TryRemove(file, out _);
+
+            var result = await DecryptFileAsync(file, silent, silentScope, token);
+            if (result.Outcome is IpgDecryptOutcome.Decrypted or IpgDecryptOutcome.AlreadyDecrypted)
+            {
+                if (result.Outcome == IpgDecryptOutcome.Decrypted)
+                {
+                    decrypted++;
+                    MarkSelfDecrypted(file);
+                }
+                _cooldowns.TryRemove(file, out _);
+                foreach (var target in targets)
+                {
+                    if (!TargetOwnsFile(target, file)) continue;
+                    affectedTargetIds.Add(target.Id);
+                    if (result.Outcome == IpgDecryptOutcome.Decrypted) decryptedTargetIds.Add(target.Id);
+                    RemoveFailedFile(target.Id, file);
+                }
+            }
+            else if (result.Outcome is IpgDecryptOutcome.NoPermission or IpgDecryptOutcome.Unconfirmed or IpgDecryptOutcome.Failed)
+            {
+                RecordCooldown(file);
+                var category = result.Outcome switch
+                {
+                    IpgDecryptOutcome.NoPermission => "无解密权限",
+                    IpgDecryptOutcome.Unconfirmed => "待确认",
+                    _ => "解密失败"
+                };
+                var record = new IpgFailedFileRecord(file, category, result.Detail, DateTime.UtcNow);
+                foreach (var target in targets)
+                {
+                    if (!TargetOwnsFile(target, file)) continue;
+                    var count = UpsertFailedFile(target.Id, record);
+                    if (activeTargetId != target.Id)
+                    {
+                        var updatedStatus = new IpgTargetStatus(target.Id, $"后台异常 {count} 个（右键可查看）", 0, 0, false, false, count);
+                        _targetStatuses[target.Id] = updatedStatus;
+                        TargetStatusUpdated?.Invoke(updatedStatus);
+                    }
+                }
+            }
+            else if (result.Outcome == IpgDecryptOutcome.IpgNotInstalled)
+            {
+                if (IpgShellDecryptor.IsIpgClientPresent())
+                {
+                    var record = new IpgFailedFileRecord(file, "菜单未响应", result.Detail, DateTime.UtcNow);
+                    foreach (var target in targets)
+                    {
+                        if (!TargetOwnsFile(target, file)) continue;
+                        var count = UpsertFailedFile(target.Id, record);
+                        if (activeTargetId != target.Id)
+                        {
+                            var updatedStatus = new IpgTargetStatus(target.Id, $"后台异常 {count} 个（右键可查看）", 0, 0, false, false, count);
+                            _targetStatuses[target.Id] = updatedStatus;
+                            TargetStatusUpdated?.Invoke(updatedStatus);
+                        }
+                    }
+                }
+                else
+                {
+                    ipgMissing = true;
+                    break;
+                }
+            }
+        }
+
+        if (ipgMissing && activeTargetId is null)
+        {
+            PublishStatus("后台监控：" + IpgUnavailableStatusMessage(), false);
+        }
+        else if (affectedTargetIds.Count > 0)
+        {
+            if (decrypted > 0 && activeTargetId is null)
+                PublishStatus($"后台监控已自动解密 {decrypted} 个新增/更新文件。", !silent);
+            foreach (var target in targets.Where(t => affectedTargetIds.Contains(t.Id)))
+            {
+                if (activeTargetId == target.Id) continue;
+                // Never advance directory-wide LastScannedUtc from partial FileSystemWatcher batches;
+                // doing so would hide older unprocessed or buffer-dropped encrypted files from incremental scans.
+                var wasDecrypted = decryptedTargetIds.Contains(target.Id);
+                var remaining = GetFailedFiles(target.Id).Count;
+                var text = remaining > 0
+                    ? $"后台异常 {remaining} 个（右键可查看）"
+                    : wasDecrypted
+                        ? (target.LastScannedUtc is { } last
+                            ? $"后台已自动解密（上次扫描时间：{last.ToLocalTime():HH:mm}）"
+                            : "后台已自动解密")
+                        : "后台检查完成（无需解密）";
+                var updatedStatus = new IpgTargetStatus(target.Id, text, 0, 0, false, false, remaining);
+                _targetStatuses[target.Id] = updatedStatus;
+                TargetStatusUpdated?.Invoke(updatedStatus);
+            }
+        }
+
+        return deferredLocked;
     }
 
     private int UpsertFailedFile(Guid targetId, IpgFailedFileRecord record)

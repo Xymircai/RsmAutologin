@@ -17,7 +17,9 @@ internal sealed record IpgWorkerRequest(
     bool IncludeSubdirectories = true,
     bool Silent = false,
     DateTime? SinceUtc = null,
-    bool PreferExplorerProxy = false);
+    bool PreferExplorerProxy = false,
+    string? CursorId = null,
+    int BatchSize = 24);
 
 internal sealed record IpgWorkerReply(
     bool Ok,
@@ -34,7 +36,9 @@ internal sealed record IpgWorkerReply(
     string[]? LoadedIpgModules = null,
     IpgFileSnapshot? Snapshot = null,
     IpgOverlayCheckResult? OverlayState = null,
-    string[]? OverlayClsids = null);
+    string[]? OverlayClsids = null,
+    bool HasMore = false,
+    string? CursorId = null);
 
 /// <summary>
 /// Runs in the interactive desktop user's unelevated (Medium integrity) session via ExplorerDesktopLaunch,
@@ -77,11 +81,20 @@ internal static class IpgWorker
                 return 1;
 
             using var sta = new IpgStaRunner();
-            while (true)
+            var enumSessions = new Dictionary<string, IpgFileEnumerationSession>(StringComparer.Ordinal);
+            try
             {
-                var command = await IpgPipe.ReadAsync<IpgWorkerRequest>(pipe, CancellationToken.None).ConfigureAwait(false);
-                var reply = await DispatchAsync(command, sta).ConfigureAwait(false);
-                await IpgPipe.WriteAsync(pipe, reply, CancellationToken.None).ConfigureAwait(false);
+                while (true)
+                {
+                    var command = await IpgPipe.ReadAsync<IpgWorkerRequest>(pipe, CancellationToken.None).ConfigureAwait(false);
+                    var reply = await DispatchAsync(command, sta, enumSessions).ConfigureAwait(false);
+                    await IpgPipe.WriteAsync(pipe, reply, CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                foreach (var session in enumSessions.Values) session.Dispose();
+                enumSessions.Clear();
             }
         }
         catch (EndOfStreamException) { return 0; }
@@ -90,7 +103,8 @@ internal static class IpgWorker
         { return 1; }
     }
 
-    private static async Task<IpgWorkerReply> DispatchAsync(IpgWorkerRequest request, IpgStaRunner sta)
+    private static async Task<IpgWorkerReply> DispatchAsync(IpgWorkerRequest request, IpgStaRunner sta,
+        Dictionary<string, IpgFileEnumerationSession> enumSessions)
     {
         try
         {
@@ -127,6 +141,50 @@ internal static class IpgWorker
                     var enumResult = await sta.RunAsync(() =>
                         IpgShellDecryptor.EnumerateFilesDetailed(entry, request.IncludeSubdirectories, request.SinceUtc)).ConfigureAwait(false);
                     return new IpgWorkerReply(true, Files: enumResult.Files, SkippedHistoricalCount: enumResult.SkippedHistoricalCount);
+
+                case "enum-start":
+                    // Cap open sessions to prevent leaked handles if a previous caller disconnected abnormally.
+                    if (enumSessions.Count >= 8)
+                    {
+                        foreach (var stale in enumSessions.Values) stale.Dispose();
+                        enumSessions.Clear();
+                    }
+                    var startEntry = new IpgTargetEntry { Path = request.Path ?? "", IsDirectory = request.IsDirectory };
+                    var batchLimit = Math.Clamp(request.BatchSize, 1, 128);
+                    var session = new IpgFileEnumerationSession(startEntry, request.IncludeSubdirectories, request.SinceUtc);
+                    var firstBatch = await sta.RunAsync(() => session.ReadNextBatch(batchLimit)).ConfigureAwait(false);
+                    string? cursorId = null;
+                    if (firstBatch.HasMore)
+                    {
+                        cursorId = Guid.NewGuid().ToString("N");
+                        enumSessions[cursorId] = session;
+                    }
+                    else
+                    {
+                        session.Dispose();
+                    }
+                    return new IpgWorkerReply(true, Files: firstBatch.Files,
+                        SkippedHistoricalCount: firstBatch.SkippedHistoricalDelta,
+                        HasMore: firstBatch.HasMore, CursorId: cursorId);
+
+                case "enum-next":
+                    if (string.IsNullOrEmpty(request.CursorId) || !enumSessions.TryGetValue(request.CursorId, out var activeSession))
+                        return new IpgWorkerReply(false, "枚举游标不存在或已失效。");
+                    var nextLimit = Math.Clamp(request.BatchSize, 1, 128);
+                    var nextBatch = await sta.RunAsync(() => activeSession.ReadNextBatch(nextLimit)).ConfigureAwait(false);
+                    if (!nextBatch.HasMore)
+                    {
+                        enumSessions.Remove(request.CursorId);
+                        activeSession.Dispose();
+                    }
+                    return new IpgWorkerReply(true, Files: nextBatch.Files,
+                        SkippedHistoricalCount: nextBatch.SkippedHistoricalDelta,
+                        HasMore: nextBatch.HasMore, CursorId: nextBatch.HasMore ? request.CursorId : null);
+
+                case "enum-close":
+                    if (!string.IsNullOrEmpty(request.CursorId) && enumSessions.Remove(request.CursorId, out var closingSession))
+                        closingSession.Dispose();
+                    return new IpgWorkerReply(true);
 
                 case "inspect":
                     var inspection = await sta.RunAsync(() =>
@@ -180,7 +238,7 @@ internal sealed class IpgWorkerClient : IDisposable
             if (_disposed) return null;
             if (_pipe is null && DateTime.UtcNow < _retryAfterUtc) return null;
 
-            var isIdempotent = !string.Equals(request.Kind, "decrypt", StringComparison.Ordinal);
+            var isIdempotent = request.Kind is not ("decrypt" or "enum-next");
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token, token);
@@ -382,7 +440,7 @@ internal static class IpgDiagnostics
             var report = new
             {
                 CreatedUtc = DateTime.UtcNow,
-                ApplicationVersion = Branding.FileVersion,
+                ApplicationVersion = Branding.Version,
                 WindowsVersion = Environment.OSVersion.VersionString,
                 Architecture = RuntimeInformation.ProcessArchitecture.ToString(),
                 Elevated = Diagnostics.IsElevated(),

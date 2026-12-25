@@ -230,6 +230,62 @@ internal static class IpgSelfTest
                 IpgDecryptMonitor.IsRetryableFailureCategory("菜单未响应") &&
                 !IpgDecryptMonitor.IsRetryableFailureCategory("无解密权限");
 
+            // Streaming batch enumeration must deliver incremental files progressively in small batches
+            // without waiting for full tree traversal, while skipping historical files and $baksd.
+            var streamRoot = Path.Combine(testDirectory, "stream");
+            var streamSub1 = Path.Combine(streamRoot, "a");
+            var streamSub2 = Path.Combine(streamRoot, "b");
+            var streamBaksd = Path.Combine(streamRoot, "$baksd");
+            Directory.CreateDirectory(streamSub1);
+            Directory.CreateDirectory(streamSub2);
+            Directory.CreateDirectory(streamBaksd);
+            var sOld = Path.Combine(streamRoot, "old.txt");
+            var sNew1 = Path.Combine(streamRoot, "new1.txt");
+            var sNew2 = Path.Combine(streamSub1, "new2.txt");
+            var sNew3 = Path.Combine(streamSub2, "new3.txt");
+            var sBak = Path.Combine(streamBaksd, "bak.txt");
+            File.WriteAllText(sOld, "old");
+            File.WriteAllText(sNew1, "1");
+            File.WriteAllText(sNew2, "2");
+            File.WriteAllText(sNew3, "3");
+            File.WriteAllText(sBak, "bak");
+            File.SetCreationTimeUtc(sOld, oldTime);
+            File.SetLastWriteTimeUtc(sOld, oldTime);
+            var streamTarget = new IpgTargetEntry { Path = streamRoot, IsDirectory = true };
+            var streamedFiles = new List<string>();
+            var streamedSkipped = 0;
+            var batchCount = 0;
+            var firstBatchBeforeEnd = false;
+            using (var session = new IpgFileEnumerationSession(streamTarget, includeSubdirectories: true, sinceUtc: DateTime.UtcNow.AddMinutes(-5)))
+            {
+                while (true)
+                {
+                    var batch = session.ReadNextBatch(maxFiles: 1, maxSkippedPerBatch: 100);
+                    batchCount++;
+                    if (batchCount == 1 && batch.Files.Length == 1 && batch.HasMore)
+                        firstBatchBeforeEnd = true;
+                    streamedFiles.AddRange(batch.Files);
+                    streamedSkipped += batch.SkippedHistoricalDelta;
+                    if (!batch.HasMore) break;
+                }
+            }
+            var liveStreamingLabel = IpgDecryptMonitor.FormatLiveProgressText(true, 12, null, 3, 0);
+            var liveKnownTotalLabel = IpgDecryptMonitor.FormatLiveProgressText(false, 5, 10, 0, 0);
+            var liveSkippedLabel = IpgDecryptMonitor.FormatLiveProgressText(true, 0, null, 0, 500);
+            results["IpgStreamingScanAndDecrypt"] =
+                firstBatchBeforeEnd &&
+                batchCount >= 3 &&
+                streamedSkipped == 1 &&
+                streamedFiles.Count == 3 &&
+                streamedFiles.Contains(sNew1, StringComparer.OrdinalIgnoreCase) &&
+                streamedFiles.Contains(sNew2, StringComparer.OrdinalIgnoreCase) &&
+                streamedFiles.Contains(sNew3, StringComparer.OrdinalIgnoreCase) &&
+                !streamedFiles.Contains(sOld, StringComparer.OrdinalIgnoreCase) &&
+                !streamedFiles.Contains(sBak, StringComparer.OrdinalIgnoreCase) &&
+                liveStreamingLabel == "增量扫描并解密（已查 12，已解密 3）" &&
+                liveKnownTotalLabel == "扫描并解密（5/10）" &&
+                liveSkippedLabel == "增量扫描并解密（已跳过 500 历史）";
+
             // 4. Real Shell IContextMenu read-only inspection on a clean temp file (never mutates/decrypts)
             var realInspect = IpgShellDecryptor.InspectFile(normalFile);
             results["IpgShellReadOnlyInspect"] =
@@ -357,7 +413,7 @@ internal static class IpgSelfTest
             }
         }
 
-        var success = error.Length == 0 && results.Count == 12 && results.Values.All(value => value);
+        var success = error.Length == 0 && results.Count == 13 && results.Values.All(value => value);
         SettingsStore.WriteAtomically(Path.Combine(SettingsStore.DataDirectory, "ipg-selftest.json"),
             new { Success = success, Checks = results, ErrorCode = error, CreatedUtc = DateTime.UtcNow });
         return success ? 0 : 1;

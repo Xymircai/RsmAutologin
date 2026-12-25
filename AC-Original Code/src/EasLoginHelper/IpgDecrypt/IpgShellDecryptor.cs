@@ -170,6 +170,8 @@ internal static class IpgShellDecryptor
             "检测到标准 ZIP/7Z/XLSX 文件头且未发现 IP-Guard 加密锁，无需解密");
     }
 
+    internal static bool IsSkippedDirectoryName(string name) => SkippedDirectoryNames.Contains(name);
+
     internal static IReadOnlyList<string> EnumerateFiles(IpgTargetEntry target, bool includeSubdirectories,
         CancellationToken token = default) =>
         EnumerateFilesDetailed(target, includeSubdirectories, sinceUtc: null, token).Files;
@@ -178,62 +180,16 @@ internal static class IpgShellDecryptor
         DateTime? sinceUtc = null, CancellationToken token = default)
     {
         if (token.IsCancellationRequested) return new IpgFileEnumerationResult([], 0, sinceUtc.HasValue);
-        var effectiveSince = sinceUtc?.ToUniversalTime().AddSeconds(-5);
-
-        if (!target.IsDirectory)
-        {
-            if (!File.Exists(target.Path) || IsSkippedPath(target.Path))
-                return new IpgFileEnumerationResult([], 0, sinceUtc.HasValue);
-            if (effectiveSince is { } cutoff)
-            {
-                var info = new FileInfo(target.Path);
-                if (info.LastWriteTimeUtc < cutoff && info.CreationTimeUtc < cutoff)
-                    return new IpgFileEnumerationResult([], 1, true);
-            }
-            return new IpgFileEnumerationResult([target.Path], 0, sinceUtc.HasValue);
-        }
-
-        if (!Directory.Exists(target.Path))
-            return new IpgFileEnumerationResult([], 0, sinceUtc.HasValue);
 
         var files = new List<string>();
         var skippedHistorical = 0;
-        var pending = new Stack<DirectoryInfo>();
-        pending.Push(new DirectoryInfo(target.Path));
-        while (pending.Count > 0 && !token.IsCancellationRequested)
+        using var session = new IpgFileEnumerationSession(target, includeSubdirectories, sinceUtc);
+        while (!token.IsCancellationRequested)
         {
-            var current = pending.Pop();
-            try
-            {
-                foreach (var file in current.EnumerateFiles())
-                {
-                    if (token.IsCancellationRequested) break;
-                    if (IsTemporaryOfficeLockFile(file.FullName)) continue;
-                    if (effectiveSince is { } cutoff &&
-                        file.LastWriteTimeUtc < cutoff &&
-                        file.CreationTimeUtc < cutoff)
-                    {
-                        skippedHistorical++;
-                        continue;
-                    }
-                    files.Add(file.FullName);
-                }
-                if (includeSubdirectories && !token.IsCancellationRequested)
-                {
-                    foreach (var sub in current.EnumerateDirectories())
-                    {
-                        if (token.IsCancellationRequested) break;
-                        if (SkippedDirectoryNames.Contains(sub.Name)) continue;
-                        try
-                        {
-                            if ((sub.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                            pending.Push(sub);
-                        }
-                        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-                    }
-                }
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            var batch = session.ReadNextBatch(maxFiles: 512, maxSkippedPerBatch: 8192, token);
+            if (batch.Files.Length > 0) files.AddRange(batch.Files);
+            skippedHistorical += batch.SkippedHistoricalDelta;
+            if (!batch.HasMore) break;
         }
         return new IpgFileEnumerationResult(files.ToArray(), skippedHistorical, sinceUtc.HasValue);
     }
@@ -1161,4 +1117,172 @@ internal sealed class IpgStaRunner : IDisposable
 
     [DllImport("user32.dll")]
     private static extern IntPtr DispatchMessageW(ref MSG lpMsg);
+}
+
+internal sealed record IpgFileBatchResult(
+    string[] Files,
+    int SkippedHistoricalDelta,
+    bool HasMore,
+    bool IncrementalApplied);
+
+/// <summary>
+/// Incrementally streams matching files from a folder tree in small batches so callers can
+/// inspect and immediately decrypt encrypted files without waiting for large local or SMB
+/// directory trees to finish enumerating.
+/// </summary>
+internal sealed class IpgFileEnumerationSession : IDisposable
+{
+    private readonly IpgTargetEntry _target;
+    private readonly bool _includeSubdirectories;
+    private readonly DateTime? _effectiveSince;
+    private readonly bool _incrementalApplied;
+    private readonly Stack<DirectoryInfo> _pendingDirs = new();
+    private DirectoryInfo? _currentDir;
+    private IEnumerator<FileInfo>? _currentFiles;
+    private bool _singleFileChecked;
+    private bool _done;
+    private bool _disposed;
+
+    internal IpgFileEnumerationSession(IpgTargetEntry target, bool includeSubdirectories, DateTime? sinceUtc)
+    {
+        _target = target;
+        _includeSubdirectories = includeSubdirectories;
+        _incrementalApplied = sinceUtc.HasValue;
+        _effectiveSince = sinceUtc?.ToUniversalTime().AddSeconds(-5);
+
+        if (target.IsDirectory)
+        {
+            if (Directory.Exists(target.Path))
+                _pendingDirs.Push(new DirectoryInfo(target.Path));
+            else
+                _done = true;
+        }
+    }
+
+    internal IpgFileBatchResult ReadNextBatch(int maxFiles = 24, int maxSkippedPerBatch = 1000, CancellationToken token = default)
+    {
+        if (_disposed || _done || token.IsCancellationRequested)
+            return new IpgFileBatchResult([], 0, false, _incrementalApplied);
+
+        var limitFiles = Math.Max(1, maxFiles);
+        var limitSkipped = Math.Max(1, maxSkippedPerBatch);
+
+        if (!_target.IsDirectory)
+        {
+            _done = true;
+            if (_singleFileChecked || !File.Exists(_target.Path) || IpgShellDecryptor.IsSkippedPath(_target.Path))
+                return new IpgFileBatchResult([], 0, false, _incrementalApplied);
+            _singleFileChecked = true;
+            if (_effectiveSince is { } cutoff)
+            {
+                try
+                {
+                    var info = new FileInfo(_target.Path);
+                    if (info.LastWriteTimeUtc < cutoff && info.CreationTimeUtc < cutoff)
+                        return new IpgFileBatchResult([], 1, false, true);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    return new IpgFileBatchResult([], 0, false, _incrementalApplied);
+                }
+            }
+            return new IpgFileBatchResult([_target.Path], 0, false, _incrementalApplied);
+        }
+
+        var files = new List<string>(Math.Min(limitFiles, 64));
+        var skippedDelta = 0;
+
+        while (files.Count < limitFiles && skippedDelta < limitSkipped && !token.IsCancellationRequested)
+        {
+            if (_currentFiles is null)
+            {
+                if (_pendingDirs.Count == 0)
+                {
+                    _done = true;
+                    break;
+                }
+                _currentDir = _pendingDirs.Pop();
+                try
+                {
+                    _currentFiles = _currentDir.EnumerateFiles().GetEnumerator();
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    _currentDir = null;
+                    continue;
+                }
+            }
+
+            var moved = false;
+            FileInfo? currentFile = null;
+            try
+            {
+                moved = _currentFiles.MoveNext();
+                if (moved) currentFile = _currentFiles.Current;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                moved = false;
+            }
+
+            if (!moved)
+            {
+                var finishedDir = _currentDir;
+                _currentFiles.Dispose();
+                _currentFiles = null;
+                _currentDir = null;
+
+                if (_includeSubdirectories && finishedDir is not null && !token.IsCancellationRequested)
+                {
+                    try
+                    {
+                        foreach (var sub in finishedDir.EnumerateDirectories())
+                        {
+                            if (token.IsCancellationRequested) break;
+                            if (IpgShellDecryptor.IsSkippedDirectoryName(sub.Name)) continue;
+                            try
+                            {
+                                if ((sub.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                                _pendingDirs.Push(sub);
+                            }
+                            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                        }
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                }
+                continue;
+            }
+
+            if (currentFile is null) continue;
+            try
+            {
+                if (IpgShellDecryptor.IsTemporaryOfficeLockFile(currentFile.FullName)) continue;
+                if (_effectiveSince is { } cutoff &&
+                    currentFile.LastWriteTimeUtc < cutoff &&
+                    currentFile.CreationTimeUtc < cutoff)
+                {
+                    skippedDelta++;
+                    continue;
+                }
+                files.Add(currentFile.FullName);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+
+        if (_currentFiles is null && _pendingDirs.Count == 0)
+            _done = true;
+
+        return new IpgFileBatchResult(files.ToArray(), skippedDelta, HasMore: !_done, IncrementalApplied: _incrementalApplied);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _done = true;
+        _currentFiles?.Dispose();
+        _currentFiles = null;
+        _currentDir = null;
+        _pendingDirs.Clear();
+    }
 }

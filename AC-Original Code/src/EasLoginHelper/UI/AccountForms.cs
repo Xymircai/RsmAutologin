@@ -8,7 +8,7 @@ public sealed partial class AccountsForm : Form
     private const string EasDescription = "EasyAudit 与审计工具箱共用默认账号。登录页打开后，助手会在后台填写账号和密码。";
     private const string NewEraDescription = "新纪元无需验证码。可从 EAS 复制账号，之后分别管理。遇到异地登录提示时最多重试一次。";
     private const string WebsiteDescription = "选择站点后管理对应的账号。点击「打开网站」将在默认浏览器中打开登录页。";
-    private const string IpgDescription = "添加文件夹后立即全量扫描并自动解密。后续仅处理新增或修改的文件，可随时停止扫描。";
+    private const string IpgDescription = "添加文件夹后立即全量扫描并自动解密。后续扫描发现加密的增量文件将即时解密，无需等待全部扫完。";
     private const int IpgUnlockClickCount = 10;
     private static readonly TimeSpan IpgUnlockWindow = TimeSpan.FromSeconds(10);
     private enum MainView { Eas, NewEra, Website, IpgDecrypt }
