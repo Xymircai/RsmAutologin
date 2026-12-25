@@ -17,6 +17,8 @@
 
 | 版本 | 状态 | 功能与证据 |
 | --- | --- | --- |
+| v0.5.7 | [发行版](https://github.com/Xymircai/RsmAutologin/releases/tag/v0.5.7) | IPG 增量扫描发现加密文件后即时处理。 12 月 20 日改为三段式版本号管理并写入递增规则：`<Version>` 为唯一版本源，构建前校验版本格式与清单一致，程序显示、诊断与自检报告统一输出三段式版本。验证见本页 2026-12-20 v0.5.7 记录 |
+| v0.5.6 | 本地维护 | 12 月 20 日将 IPG 快捷解密升级为边扫描边即时解密（流式分批枚举、消除只读预扫描阻塞、扫描期间插队消化后台新增文件）。最新交付校验见本页 2026-12-20 记录 |
 | v0.5.6 | Windows x64 发行 | 统一主窗口交互与快捷键、表头单行与自适应列宽、修复复选框文字残影、全新问答式内置说明、修改账号显示已保存密码、修复 IPG 增量扫描与解密稳定性、规范目录结构与 `AE-Temporary Space`。交付范围与校验信息见 [GitHub Release](https://github.com/Xymircai/RsmAutologin/releases/tag/v0.5.6) |
 | v0.5.5 | Windows x64 发行 | 默认暖砂棕、配色切换、页签过渡开关及可自定义的图文教程。交付范围与校验信息见 [GitHub Release](https://github.com/Xymircai/RsmAutologin/releases/tag/v0.5.5) |
 | v0.5.4 暖砂棕 | 本地维护初版 | 三个模块及页签过渡、默认暖砂棕、开机自启路径同步、网站连接登记、可编译的图文教程。初版网站与界面自检 21 项通过 |
@@ -207,3 +209,39 @@
 
 - EXE SHA-256 `105153c6b93d482545a0fa2d43dbee643149ff4a29235aaac8fe3ca6c22be000`
 - ZIP SHA-256 `97c6168a5f2f15b284545cdb0539c8e5982a4d3c150782808599ae63ba80d602`
+
+## 2026-12-20 v0.5.6 IPG 快捷解密支持边扫描边即时解密
+
+保留文件版本 `0.5.6.0`，解决切入页签、刷新状态或扫描多个文件夹（含大型网络共享目录）时必须等全部路径/全部文件扫完才能解密的问题：
+
+- **消除只读预扫描阻塞**：`IpgDecryptMonitor.RefreshStatusesAsync`（切入「IPG快捷解密」页签及点击「刷新状态」入口）改为直接执行边扫边解密流程，扫到已加密的增量文件立即解密并推进当前已完成文件夹的状态与扫描时间，无需等待后续文件夹扫描结束。
+- **流式分批枚举与即时解密**：新增 `IpgFileEnumerationSession` 及桌面工作进程 `enum-start` / `enum-next` / `enum-close` 游标协议（每批最多返回 24 个增量文件或跳过 1000 个历史文件），在枚举大型目录或 SMB 共享时边取批、边检测、边即时解密，并实时展示「增量扫描并解密（已查 N，已解密 M）」进度；手动停止时立即关闭枚举游标且保全未完成文件夹的水位。
+- **扫描期间插队响应后台新增文件**：在长目录流式扫描循环中复用同一操作门控与静默作用域，及时消化 `FileSystemWatcher` 捕获的新增/修改文件，避免新落盘的加密文件被慢速网络盘扫描阻塞。
+
+| 验证 | 结果 |
+| --- | --- |
+| 构建与交付校验 | .NET SDK `10.0.404` 独立 `Build.ps1` 与正式 `Rebuild.ps1` 产出 EXE SHA-256 逐字节一致；`AA-Program` 四项结构与 `AE-Temporary Space/build/current` 校验一致，扩展 5 个文件与源码逐一匹配 |
+| IPG 模块自检 | 正式交付版 `--ipg-selftest` 退出码 0，13 项检查全部通过（新增 `IpgStreamingScanAndDecrypt` 覆盖多级子目录流式分批、历史文件与 `$baksd` 过滤及实时进度文案） |
+| 网站、扩展与环境 | `--website-selftest` 退出码 0（30/30 通过）；`--selftest` 返回 `SelfTest.Ready`；`--capture-selftest` 返回 `Captured=true`；`--ipg-diagnose` 退出码 0；Node.js 扩展离线测试 7/7 通过 |
+| 目录规范复核 | 根目录严格符合白名单，未在源码树遗留 `bin`/`obj` 或临时文件 |
+
+- EXE SHA-256 `95ed000fc8288260c408beaec767b9a70cdbbea2a9c9312d8cf959f0c45d7ee1`
+
+## 2026-12-20 v0.5.7 三段式版本号管理
+
+将应用版本号从四段式（如 `0.5.6.0`）统一为三段式（如 `0.5.7`），并把版本递增规则写入[维护规范](<B3-Spec Coding.md>)：
+
+- **唯一版本源与派生**：`EasLoginHelper.csproj` 的 `<Version>` 改为 `0.5.7`；`AssemblyVersion`、`FileVersion` 由 `$(Version)` 派生，`InformationalVersion` 不附加源码修订号。`app.manifest` 同步为 `0.5.7.0`（Windows 清单格式要求四段式，取三段版本末尾补 `.0`）。
+- **三段式输出**：移除 `Branding.FileVersion`，`UiTheme.Signature`、`Diagnostics`、`EnvironmentSelfTest`、`IpgWorker` 与 `IpgDecryptMonitor` 日志统一使用 `Branding.Version`（三段式）。
+- **构建前校验**：`Build.ps1` 校验 `<Version>` 为三段式且次版本、修订号为 `0`–`9`，并校验 `app.manifest` 的 `assemblyIdentity version` 等于 `<Version>` 加 `.0`。
+- **规则落地**：`B3-Spec Coding.md` 新增“版本号管理（三段式与递增规则）”，明确每次程序修改后修订号加 1、满 10 进 1（`0.5.9` → `0.6.0`、`0.9.9` → `1.0.0`）以及同步更新与记录要求。
+
+| 验证 | 结果 |
+| --- | --- |
+| 独立构建与版本资源 | .NET SDK `10.0.404` 的 `Build.ps1` 构建通过，产物位于 `AE-Temporary Space/build/builds/EasLoginHelper-v0.5.7-win-x64`；EXE `FileVersion` 与 `ProductVersion` 均为 `0.5.7`，`BUILD-INFO.json` 的 `Version` 为 `0.5.7`，`SHA256SUMS.txt` 与实际哈希一致 |
+| 教程与扩展校验 | `自定义内容.py --verify <构建输出>` 退出码 0；Node.js 扩展离线测试 7/7 通过 |
+| 网站、IPG 与诊断 | `--website-selftest` 退出码 0（30/30 通过）；`--ipg-selftest` 退出码 0（13/13 通过）；`--ipg-diagnose` 退出码 0，报告 `ApplicationVersion=0.5.7` |
+| OCR 与后台捕获 | `--selftest` 退出码 0，返回 `SelfTest.Ready`，报告 `ApplicationVersion=0.5.7`；`--capture-selftest` 退出码 0，返回 `Captured=true` |
+| 交付目录 | 退出托盘后运行正式 `Rebuild.ps1`（与 `AA-Program/重新构建.bat` 相同入口）退出码 0，`AA-Program/EasLoginHelper.exe` 与 `AE-Temporary Space/build/current` 更新为 `0.5.7`；`自定义内容.py --verify` 通过，交付 EXE 哈希与独立构建一致；交付版五项自检退出码均为 0，报告版本 `0.5.7` |
+
+- EXE SHA-256 `05540262613ba55c5e72639111ede43eab6f22400224e6cf26f43c193a045acc`

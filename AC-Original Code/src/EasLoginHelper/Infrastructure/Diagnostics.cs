@@ -51,7 +51,7 @@ public static class Diagnostics
         Directory.CreateDirectory(SettingsStore.DataDirectory);
         var report = new { FormatVersion = 2, CreatedUtc = DateTime.UtcNow, Elevated = IsElevated(),
             AccountCount = settings.Current.Accounts.Count, EmbeddedOcrPresent = EmbeddedAssets.OcrPresent,
-            ApplicationVersion = typeof(Diagnostics).Assembly.GetName().Version?.ToString(), WindowsVersion = Environment.OSVersion.VersionString,
+            ApplicationVersion = Branding.Version, WindowsVersion = Environment.OSVersion.VersionString,
             Architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),
             ForegroundIsEas = policy.Allows(Native.GetAncestor(Native.GetForegroundWindow(), Native.GaRoot)),
             Windows = windows, Note = "Read-only. No values, passwords, screenshots, window titles, or login requests are collected." };

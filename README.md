@@ -2,7 +2,14 @@
 
 在 Windows 上为 EasyAudit、审计工具箱、新纪元和容诚网站填写登录信息。使用桌面软件时只需 `EasLoginHelper.exe`，网站自动填写还需安装配套的 Edge 或 Chrome 扩展。
 
-当前版本为 **v0.5.6**，支持 Windows 10（内部版本 19041）及以上的 x64 系统。可直接前往 [GitHub 最新发行版](https://github.com/Xymircai/RsmAutologin/releases/latest) 下载。
+当前版本为 **v0.5.7**，支持 Windows 10（内部版本 19041）及以上的 x64 系统。可直接前往 [GitHub 最新发行版](https://github.com/Xymircai/RsmAutologin/releases/latest) 下载。
+
+## v0.5.7 更新
+
+- IPG 快捷解密在增量扫描时发现加密文件就开始处理，无需等待整个文件夹扫描完成。
+- 程序界面、诊断报告和构建信息统一显示三段式版本号，方便核对安装版本。
+
+[下载 Windows x64 完整包](https://github.com/Xymircai/RsmAutologin/releases/download/v0.5.7/EasLoginHelper-v0.5.7-win-x64.zip)（含浏览器扩展）。只使用桌面功能时，可在[发行页](https://github.com/Xymircai/RsmAutologin/releases/tag/v0.5.7)单独下载 EXE。
 
 ## 第一次使用
 

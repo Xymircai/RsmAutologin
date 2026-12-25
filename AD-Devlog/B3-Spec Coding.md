@@ -27,7 +27,18 @@
 - `AA-Program` 保留两个交付产物和两个维护入口。修改网站逻辑时编辑扩展源码，调整教程时编辑配方与图源，再通过重建生成交付。
 - 资源、脚本和文档引用使用相对于仓库或脚本位置的路径。可在任意当前目录调用重建。修改教程资源、目录或命令时，同步核对用户指南和代码索引。
 - Git 跟踪源码、图片、OCR 数据、正式文档（`AD-Devlog`）、`AE-Temporary Space/README.md` 和两个重建文件。生成的 EXE、配套扩展、`AE-Temporary Space` 内的临时产物和本机 Agent 记忆由忽略规则处理。浏览器扩展清单中的产品标识随现有实现维护。
-- 应用版本以 WinForms 项目和清单为准。每次交付将验证结果写入 [项目档案](B1-Project-Files.md)。目录整理后的首次交付取指定初版的字节和校验值。
+- 应用版本以 WinForms 项目为准，每次交付将验证结果写入 [项目档案](B1-Project-Files.md)。目录整理后的首次交付取指定初版的字节和校验值。
+
+### 版本号管理（三段式与递增规则）
+
+以下规则适用于应用版本号，所有后续维护与 Agent 修改必须遵守：
+
+1. **三段式格式**：版本号统一写成 `主版本.次版本.修订号`（如 `0.5.7`），禁止使用四段式（如 `0.5.7.0`）作为版本号。主版本为非负整数且不设位数上限；次版本与修订号各为一位十进制数字（`0`–`9`）。
+2. **唯一版本源**：`AC-Original Code/src/EasLoginHelper/EasLoginHelper.csproj` 的 `<Version>` 是唯一版本源，只写三段式。`AssemblyVersion` 与 `FileVersion` 使用 `$(Version)` 派生，`InformationalVersion` 不附加源码修订号，不在项目或代码中另写固定版本号。程序内显示、诊断报告与自检报告统一读取 `Branding.Version`（三段式）。
+3. **清单同步**：`AC-Original Code/src/EasLoginHelper/app.manifest` 的 `assemblyIdentity version` 受 Windows 清单格式限制，写三段版本末尾补 `.0` 的四段式（如 `0.5.7` 对应 `0.5.7.0`），必须与 `<Version>` 保持一致。`Build.ps1` 在构建前校验版本格式和清单一致性，不一致时终止构建。
+4. **每次修改递增**：每次修改程序（WinForms 源码、内嵌资源、项目文件、清单、构建脚本或随程序内嵌的文档）后，在交付或重建前必须将修订号加 1，例如 `0.5.6` → `0.5.7`。同一批修改只递增一次，验证性重复构建不再递增；仅修改不进入程序产物的文档（如 `README.md`、`AD-Devlog` 中的说明）时不递增。
+5. **满 10 进 1**：修订号为 `9` 时再加 1，修订号归 `0`、次版本加 1（`0.5.9` → `0.6.0`）；次版本为 `9` 时同理向主版本进 1（`0.9.9` → `1.0.0`）；主版本继续增长（`9.9.9` → `10.0.0`，仍为三段式）。不得出现 `0.5.10` 或 `0.6.10` 等未进位的写法。
+6. **同步更新与记录**：递增后同步更新 `app.manifest`、根目录 `README.md` 的当前版本及 [项目档案](B1-Project-Files.md) 的版本记录；`BUILD-INFO.json` 由构建脚本自动写入新版本。交付前按“验收与恢复”核对 EXE 版本资源（`FileVersion`、`ProductVersion` 为三段式）与哈希。
 
 ## 重建
 
@@ -47,6 +58,6 @@ node --test '.\AC-Original Code\scripts\Test-WebsiteExtension.cjs'
 
 ## 验收与恢复
 
-- 核对 `AA-Program` 的四项结构及 `AE-Temporary Space\build\current` 的哈希。检查扩展测试和 EXE 的 `--website-selftest`，后者在普通权限 Windows 桌面运行。用 `--selftest` 和 `--capture-selftest` 分别检查内置 OCR、后台捕获和模拟输入。记录退出码与报告。
+- 核对 `AA-Program` 的四项结构及 `AE-Temporary Space\build\current` 的哈希。核对 EXE 版本资源的 `FileVersion`、`ProductVersion` 与 `BUILD-INFO.json` 的 `Version` 均为三段式且一致。检查扩展测试和 EXE 的 `--website-selftest`，后者在普通权限 Windows 桌面运行。用 `--selftest` 和 `--capture-selftest` 分别检查内置 OCR、后台捕获和模拟输入。记录退出码与报告。
 - 变更教程时，用含图与无图步骤检查生成结果，并在应用内核对标签顺序。迁移目录时，从带空格与中文的临时副本测试首次重建和失败回退。
 - 构建失败后查看最早报错。修正配方或文件占用后重新运行。已生成过备份时，可以给 `自定义内容.py` 传 `--restore` 恢复上一组生成文件，再用对应配方重建。发生文件恢复错误时，以脚本报告的暂存目录为准核对和恢复。

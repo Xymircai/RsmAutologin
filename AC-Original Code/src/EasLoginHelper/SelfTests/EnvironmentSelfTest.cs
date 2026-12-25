@@ -84,7 +84,7 @@ public static class EnvironmentSelfTest
         if (!success && code == "SelfTest.Ready") { code = "SelfTest.InputDetected"; message = "自检发现非预期的全局输入或窗口激活请求。"; }
         var report = new EnvironmentReport(success, code, message, EmbeddedAssets.OcrPresent, engine, captured, recognized, written,
             capture.Backend, dpi, area, Environment.OSVersion.VersionString, RuntimeInformation.ProcessArchitecture.ToString(),
-            typeof(EnvironmentSelfTest).Assembly.GetName().Version?.ToString() ?? "", inputs, activations, DateTime.UtcNow);
+            Branding.Version, inputs, activations, DateTime.UtcNow);
         var path = outputPath ?? OutputPath;
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!); File.WriteAllText(path, JsonSerializer.Serialize(report, SettingsStore.JsonOptions));
         return report;

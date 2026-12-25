@@ -8,7 +8,6 @@ namespace EasLoginHelper;
 public static class Branding
 {
     private static readonly ConcurrentDictionary<int, Icon> Icons = new();
-    public static string FileVersion => typeof(Branding).Assembly.GetName().Version?.ToString() ?? "0.0.0.0";
     public static string Version => typeof(Branding).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
     public static Icon IconForSize(int size) => Icons.GetOrAdd(Math.Clamp(size, 16, 256), requested =>
     {

@@ -10,6 +10,10 @@ $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repositoryRoot 'AE-Te
 $projectFile = Join-Path $sourceRoot 'src\EasLoginHelper\EasLoginHelper.csproj'
 $project = [xml](Get-Content -LiteralPath $projectFile -Raw -Encoding UTF8)
 $version = [string]$project.Project.PropertyGroup.Version
+if ($version -notmatch '^(0|[1-9][0-9]*)\.([0-9])\.([0-9])$') { throw 'Project Version must be a three-part version (major.minor.patch) with single-digit minor and patch.' }
+$manifestFile = Join-Path $sourceRoot 'src\EasLoginHelper\app.manifest'
+$manifest = [xml](Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8)
+if ([string]$manifest.assembly.assemblyIdentity.version -ne ($version + '.0')) { throw 'app.manifest assemblyIdentity version must equal the project Version with a .0 suffix.' }
 if (-not $OutputRoot) { $OutputRoot = Join-Path $artifactsRoot ('builds\EasLoginHelper-v' + $version + '-win-x64') }
 if ([System.IO.Path]::IsPathRooted($OutputRoot)) {
     $outputDirectory = [System.IO.Path]::GetFullPath($OutputRoot)

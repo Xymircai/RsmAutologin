@@ -24,3 +24,8 @@ python-install_*.log
 *.user
 *.bak
 *.tmp
+
+# 网站登录教程自定义素材与生成物（含个人截图，不随仓库分发）
+ImageUse/
+/AC-Original Code/src/EasLoginHelper/Website/WebsiteTutorialContent.g.cs
+/AC-Original Code/src/EasLoginHelper/Website/Tutorial.g.props

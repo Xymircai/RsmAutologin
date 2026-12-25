@@ -18,7 +18,7 @@ public static class UiTheme
     public static readonly Color SoftGreenDown = Color.FromArgb(183, 228, 201);
     public static readonly Color SoftGreenLine = Color.FromArgb(126, 201, 158);
     public static readonly Color SoftGreenInk = Color.FromArgb(21, 104, 62);
-    public static string Signature => "EAS Autologin Version: " + Branding.FileVersion + ", Xymircai Initial Development";
+    public static string Signature => "EAS Autologin Version: " + Branding.Version + ", Xymircai Initial Development";
     public static WrappingLabel WrapText(string text, float size = 10, bool bold = false) => new()
     { Text = text, ForeColor = Ink, Font = new Font("Microsoft YaHei UI", size, bold ? FontStyle.Bold : FontStyle.Regular) };
     internal static WrappingLabel Status(string text)
